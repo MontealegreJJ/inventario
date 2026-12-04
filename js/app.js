@@ -5,8 +5,9 @@ import { ico } from './icons.js';
 
 const CATEGORIAS = [
   'Resistencias', 'Capacitores', 'Diodos y LEDs', 'Transistores', 'Circuitos integrados',
-  'Microcontroladores', 'Sensores', 'Módulos', 'Motores y actuadores', 'Fuentes y baterías',
-  'Cables y conectores', 'Neumática', 'Herramientas', 'Mecánica y tornillería', 'Otros',
+  'Microcontroladores', 'Sensores', 'Módulos', 'Interruptores y relés', 'Sonido', 'Motores y actuadores',
+  'Fuentes y baterías', 'Cables y conectores', 'Protoboards y PCB', 'Neumática', 'Herramientas',
+  'Mecánica y tornillería', 'Insumos y materiales', 'Otros',
 ];
 // Siglas tipo designador electrónico para las fichas sin foto.
 const SIGLA_CAT = {
@@ -14,6 +15,7 @@ const SIGLA_CAT = {
   'Circuitos integrados': 'IC', 'Microcontroladores': 'MCU', 'Sensores': 'SEN', 'Módulos': 'MOD',
   'Motores y actuadores': 'M', 'Fuentes y baterías': 'PWR', 'Cables y conectores': 'J',
   'Neumática': 'PN', 'Herramientas': 'HT', 'Mecánica y tornillería': 'MEC', 'Otros': '··',
+  'Interruptores y relés': 'SW', 'Sonido': 'SPK', 'Protoboards y PCB': 'PCB', 'Insumos y materiales': 'INS',
 };
 const ICONO_NOV = {
   nuevo: 'nuevo', sumo: 'mas', saco: 'menos', edito: 'editar', elimino: 'basura', prestamo: 'prestamo',
