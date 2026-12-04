@@ -5,7 +5,7 @@
 import { createClient } from 'npm:@supabase/supabase-js@2';
 
 // Primero los rápidos; si uno está saturado, sigue el siguiente.
-const MODELOS = [...new Set(['gemini-3.8-flash', 'gemini-3.6-flash', Deno.env.get('GEMINI_MODEL') || 'gemini-4-hydrogen', 'gemini-3.5-flash-lite'])];
+const MODELOS = [...new Set(['gemini-3.6-flash', 'gemini-3.8-flash', Deno.env.get('GEMINI_MODEL') || 'gemini-4-hydrogen', 'gemini-3.5-flash-lite'])];
 const LIMITE_MS = 120000;
 
 const cors = {
@@ -90,7 +90,7 @@ async function preguntarGemini(clave, entrada) {
           response_format: { type: 'text', mime_type: 'application/json', schema: ESQUEMA },
           generation_config: { thinking_level: 'low' },
         }),
-        signal: AbortSignal.timeout(Math.min(45000, queda)),
+        signal: AbortSignal.timeout(Math.min(25000, queda)),
       });
     } catch (e) {
       console.error('gemini', modelo, e.message);
