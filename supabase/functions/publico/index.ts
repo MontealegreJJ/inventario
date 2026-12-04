@@ -36,11 +36,15 @@ async function todas(admin, tabla, columnas, filtro = (q) => q) {
   }
 }
 
+// Unidades que no están libres: prestadas o apartadas para un proyecto del grupo.
 async function prestadasPor(admin, ids = null) {
-  const loans = await todas(admin, 'loans', 'id, component_id, quantity',
-    (q) => (ids ? q.is('returned_at', null).in('component_id', ids) : q.is('returned_at', null)));
+  const activos = (col) => (q) => (ids ? q.is(col, null).in('component_id', ids) : q.is(col, null));
+  const [loans, apartados] = await Promise.all([
+    todas(admin, 'loans', 'id, component_id, quantity', activos('returned_at')),
+    todas(admin, 'reservations', 'id, component_id, quantity', activos('released_at')).catch(() => []),
+  ]);
   const m = new Map();
-  for (const l of loans) m.set(l.component_id, (m.get(l.component_id) || 0) + l.quantity);
+  for (const l of [...loans, ...apartados]) m.set(l.component_id, (m.get(l.component_id) || 0) + l.quantity);
   return m;
 }
 

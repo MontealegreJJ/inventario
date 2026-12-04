@@ -76,6 +76,14 @@ En el plan gratis, Google puede usar lo que se le envía para mejorar sus produc
 2. En la función `publico` → **Details** → apaga **Verify JWT** y guarda. (Las personas de afuera no tienen cuenta: a esta función la protege el enlace, que se puede desactivar.)
 3. Las funciones `ficha`, `proyecto` y `notify` revisan la sesión por dentro; si al usarlas sale «Invalid JWT», apaga también ahí **Verify JWT**.
 
+## 5d. Si ya tenían la app instalada de antes
+
+Cuando la app trae cosas nuevas que se guardan en la base (apartar componentes, precios de compras, revisión de cajas), hay que correr una sola vez el archivo de actualización:
+
+1. **SQL Editor → New query** → pega `supabase/actualizacion-apartados-precios-revision.sql` → **Run**. Solo agrega columnas y una tabla: no borra ni cambia nada de lo guardado.
+2. Si aparece el aviso *Potential issue detected*, es por la regla de seguridad de la tabla nueva: toca **Run query**.
+3. Vuelve a pegar y desplegar las funciones `publico` y `proyecto` (con **Deploy updates**) para que descuenten lo apartado.
+
 ## 6. Publicar la app en internet (GitHub Pages)
 
 1. En <https://github.com> → **New repository** → nombre `inventario` → **Public** → **Create**.
@@ -105,11 +113,14 @@ Luego, en la app: tocar su nombre → contraseña → círculo con las iniciales
   - La forma en que cada uno lo escribió queda guardada como «también escrito como», y la búsqueda la encuentra.
 - **Ficha del componente:** foto, caja, cantidades, quién lo tiene, observaciones (ej. «uno está quemado»), *Saqué/gasté*, *Agregué más*, *Prestar*, *Editar*, *Eliminar*.
 - **📦 Cajas:** lo que hay en cada caja numerada, con su foto. Una caja nueva se crea sola al guardar un componente con un número que no existía.
-- **🤝 Préstamos:** a alguien del grupo o a alguien externo (nombre y celular), con fecha de devolución opcional. Muestra quién lo tiene, desde cuándo y a qué caja vuelve. Los préstamos vencidos salen en rojo.
+- **🤝 Préstamos:** a alguien del grupo o a alguien externo (nombre y celular), con fecha de devolución opcional. Muestra quién lo tiene, desde cuándo y a qué caja vuelve. Los préstamos vencidos salen en rojo y en un aviso en el inicio; una vez al día se avisa a todos (máximo cada 3 días por préstamo). **Recordarle** abre WhatsApp con el mensaje listo (externos) o le manda un aviso al celular (del grupo).
+- **📌 Apartar:** en un componente o en un proyecto («Apartar lo que hay»). Lo apartado sigue en la caja pero no se puede prestar ni sacar, y no sale en el enlace de afuera. Se ve en **Préstamos → Apartados**: «Ya lo usé» lo descuenta del inventario y «Soltar» lo deja libre otra vez.
 - **✨ Proyectos:** escriban la idea de un proyecto y la IA dice qué partes ya tienen (y en qué caja) y qué falta comprar. Lo que falta se pasa con un toque a la lista de compras.
-- **🛒 Lista de compras** (en el inicio): lo que hay que comprar, quién lo anotó y «Ya lo compré» (si es algo del inventario, suma las unidades). Abajo salen solos los componentes que se acabaron o bajaron del mínimo («Avisar cuando queden menos de», al editar un componente).
-- **Calculadora de resistencias** (en el inicio): colores a valor y valor a colores, con 3, 4, 5 o 6 bandas, y dice si tienen esa resistencia. En cada resistencia sale su código de colores.
-- **Ficha técnica:** en los componentes electrónicos, «Ver ficha técnica» arma con IA un resumen del datasheet (pines, voltajes, usos y cuidados) y queda guardado para todos. También hay un botón para buscar el datasheet oficial.
+- **🛒 Lista de compras** (en el inicio): lo que hay que comprar, quién lo anotó y «Ya lo compré» (pregunta cuánto costó, dónde y quién pagó; si es algo del inventario, suma las unidades). Abajo salen solos los componentes que se acabaron o bajaron del mínimo («Avisar cuando queden menos de», al editar un componente).
+- **💰 Gastos:** al final de la lista de compras, el total de cada mes, cuánto puso cada uno y quién le debe a quién para quedar parejos (por partes iguales). Lo que no tiene precio no cuenta.
+- **Calculadoras** (en el inicio): resistencias por colores (3 a 6 bandas), resistencia para un LED, ley de Ohm, divisor de voltaje (busca la pareja entre las resistencias que tienen), código de capacitores (104 = 100 nF) y duración de una batería. Dicen si tienen ese valor en el inventario.
+- **✅ Revisar una caja:** en cada caja, «Revisar esta caja» muestra uno por uno lo que debería haber. Se toca «Sí, hay…», «Hay otra cantidad», «No está» o «Saltar», y al final se guardan solo las diferencias. La caja queda con la fecha de la última revisión.
+- **Ficha técnica:** en los componentes electrónicos, «Ver ficha técnica» arma con IA un resumen del datasheet (pines, voltajes, usos y cuidados) y queda guardado para todos. También hay un botón para buscar el datasheet oficial. Al agregar un componente nuevo la ficha se arma sola, y en el menú de las iniciales → **Fichas técnicas** se arman todas las que faltan (para sola si se llega al límite gratis de Gemini).
 - **🔗 Enlace para personas de afuera:** en el menú de las iniciales se crea un enlace para compañeros o profesores. Con él ven lo disponible (sin cajas ni quién tiene qué) y piden prestado dejando su nombre y celular. Las solicitudes llegan a **Préstamos → Solicitudes**: «Prestar» lo registra como préstamo externo. El enlace se puede desactivar cuando quieran.
 - **🔔 Novedades:** historial de todo lo que pasó. Cada cambio le llega como aviso a los otros dos.
 - **Descargar inventario:** en el menú de las iniciales, un archivo que abre en Excel.

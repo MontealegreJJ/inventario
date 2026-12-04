@@ -214,13 +214,16 @@ Deno.serve(async (req) => {
     if (idea.length < 10) return json({ error: 'Cuenta un poco más sobre el proyecto.' }, 400);
     if (idea.length > 4000) return json({ error: 'La descripción es muy larga (máximo 4000 letras).' }, 400);
 
-    const [components, loans, observations] = await Promise.all([
+    const [components, loans, observations, apartados] = await Promise.all([
       todas(admin, 'components', 'id, name, aliases, category, quantity, notes', 'id'),
       todas(admin, 'loans', 'id, component_id, quantity', 'id', (q) => q.is('returned_at', null)),
       todas(admin, 'observations', 'id, component_id, text', 'id'),
+      todas(admin, 'reservations', 'id, component_id, quantity, project_id', 'id', (q) => q.is('released_at', null)).catch(() => []),
     ]);
+    // Lo apartado para otros proyectos no está libre; lo apartado para este mismo sí cuenta.
+    const ocupados = [...loans, ...apartados.filter((r) => !project_id || r.project_id !== project_id)];
 
-    const { modelo, respuesta } = await preguntarGemini(clave, idea, armarInventario(components, loans, observations));
+    const { modelo, respuesta } = await preguntarGemini(clave, idea, armarInventario(components, ocupados, observations));
     const { titulo, ...resultado } = revisar(respuesta, components);
     const fila = { title: titulo, description: idea, result: resultado, model: modelo, updated_at: new Date().toISOString() };
 

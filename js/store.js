@@ -61,7 +61,7 @@ class NubeStore {
     if (table === 'activity') q = q.order('created_at', { ascending: false }).limit(300);
     else if (table === 'boxes') q = q.order('number');
     else if (table === 'loans') q = q.order('lent_at', { ascending: false });
-    else if (table !== 'push_subscriptions') q = q.order('created_at', { ascending: false });
+    else if (table !== 'push_subscriptions' && table !== 'datasheets') q = q.order('created_at', { ascending: false });
     const { data, error } = await q;
     if (error) throw error;
     return data;
@@ -104,6 +104,16 @@ class NubeStore {
     const { data, error } = await this.sb.from('datasheets').select('*').eq('component_id', componentId).maybeSingle();
     if (error) throw traducir(error);
     return data;
+  }
+  // Ids de los componentes que ya tienen ficha técnica.
+  async fichasHechas() {
+    const ids = [];
+    for (let i = 0; ; i += 1000) {
+      const { data, error } = await this.sb.from('datasheets').select('component_id').order('component_id').range(i, i + 999);
+      if (error) throw traducir(error);
+      ids.push(...data.map(d => d.component_id));
+      if (data.length < 1000) return ids;
+    }
   }
   // La IA arma la ficha técnica y queda guardada para todos.
   async generarFicha(componentId) {
@@ -215,6 +225,8 @@ class DemoStore {
     db[table] = (db[table] || []).filter(x => x[pk(table)] !== id);
     if (table === 'components') {
       db.observations = (db.observations || []).filter(o => o.component_id !== id);
+      db.reservations = (db.reservations || []).filter(o => o.component_id !== id);
+      db.datasheets = (db.datasheets || []).filter(o => o.component_id !== id);
       (db.loans || []).forEach(l => { if (l.component_id === id) l.component_id = null; });
     }
     if (table === 'boxes') (db.components || []).forEach(c => { if (c.box === id) c.box = null; });
@@ -228,6 +240,9 @@ class DemoStore {
   notify() {}
   async ficha(componentId) {
     return (this._load().datasheets || []).find(d => d.component_id === componentId) || null;
+  }
+  async fichasHechas() {
+    return (this._load().datasheets || []).map(d => d.component_id);
   }
   // Ficha de ejemplo: en modo demo no se llama a ninguna IA.
   async generarFicha(componentId) {
@@ -292,6 +307,9 @@ function semilla() {
       { id: crypto.randomUUID(), component_id: components[4].id, component_name: 'ESP32 DevKit', box: 2, quantity: 1,
         borrower_kind: 'externo', borrower_name: 'Daniel (compañero de Control)', borrower_contact: '300 000 0000',
         lent_by: N[2], lent_at: t(6), due_at: t(-2).slice(0, 10), returned_at: null, notes: 'Para su proyecto final' },
+      { id: crypto.randomUUID(), component_id: components[6].id, component_name: 'Servo SG90', box: 3, quantity: 2,
+        borrower_kind: 'miembro', borrower_name: N[1], borrower_contact: '',
+        lent_by: N[0], lent_at: t(12), due_at: t(4).slice(0, 10), returned_at: null, notes: '' },
     ],
     activity: [
       { id: crypto.randomUUID(), kind: 'prestamo', component_id: components[4].id, component_name: 'ESP32 DevKit',
@@ -300,6 +318,10 @@ function semilla() {
     push_subscriptions: [],
     shopping: [
       { id: crypto.randomUUID(), name: 'Pilas AA recargables', quantity: 4, notes: 'Para el carro seguidor', component_id: null, added_by: N[1], bought_by: null, bought_at: null, created_at: t(1) },
+      { id: crypto.randomUUID(), name: 'Jumpers macho-macho', quantity: 40, notes: '', component_id: null, added_by: N[0], bought_by: N[0], bought_at: t(2), created_at: t(3),
+        price: 12000, store: 'Tienda de la 19', paid_by: N[0] },
+      { id: crypto.randomUUID(), name: 'Protoboard 830', quantity: 2, notes: '', component_id: null, added_by: N[2], bought_by: N[2], bought_at: t(1), created_at: t(2),
+        price: 18000, store: 'MercadoLibre', paid_by: N[2] },
     ],
     loan_requests: [
       { id: crypto.randomUUID(), component_id: components[3].id, component_name: components[3].name, quantity: 1,
@@ -308,6 +330,7 @@ function semilla() {
     ],
     public_links: [],
     datasheets: [],
+    reservations: [],
   };
 }
 

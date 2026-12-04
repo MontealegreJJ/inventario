@@ -3,6 +3,7 @@ import { CONFIG } from './config.js';
 import { normalizeKey, parecidos, coincideBusqueda } from './normalize.js';
 import { ico } from './icons.js';
 import * as R from './resistencias.js';
+import * as C from './calculadoras.js';
 
 const CATEGORIAS = [
   'Resistencias', 'Capacitores', 'Diodos y LEDs', 'Transistores', 'Circuitos integrados',
@@ -22,6 +23,7 @@ const ICONO_NOV = {
   nuevo: 'nuevo', sumo: 'mas', saco: 'menos', edito: 'editar', elimino: 'basura', prestamo: 'prestamo',
   devolucion: 'devolver', observacion: 'mensaje', caja: 'caja', foto: 'camara',
   compra: 'carrito', solicitud: 'prestamo', enlace: 'enlace',
+  vencido: 'alerta', recordatorio: 'campana', apartado: 'nota', revision: 'check', ficha: 'libro',
 };
 // Categorías que tienen hoja de datos (datasheet): a esas se les puede armar la ficha técnica.
 const CATS_FICHA = ['Circuitos integrados', 'Transistores', 'Diodos y LEDs', 'Microcontroladores', 'Sensores', 'Módulos',
@@ -32,7 +34,8 @@ const S = {
   shopping: [], loan_requests: [], public_links: [], fichas: {}, generandoFicha: new Set(),
   analizando: null,
   q: '', cat: '', loanTab: 'activos', installEvt: null,
-  calc: { nb: 4, sel: [1, 0, 2, 10] }, fichaRevisada: new Set(),
+  calc: { nb: 4, sel: [1, 0, 2, 10] }, fichaRevisada: new Set(), calcTab: 'res',
+  reservations: [], revision: null, gastosMes: null, lote: null, fichasIds: null, cv: {},
 };
 
 // ------------------------------------------------------------ utilidades
@@ -43,7 +46,15 @@ const ahora = () => new Date().toISOString();
 const compById = id => S.components.find(c => c.id === id);
 const cajaPorNum = n => S.boxes.find(b => b.number === n);
 const prestadas = id => S.loans.filter(l => l.component_id === id && !l.returned_at).reduce((s, l) => s + l.quantity, 0);
-const disponibles = c => Math.max(0, c.quantity - prestadas(c.id));
+const apartadas = id => S.reservations.filter(r => r.component_id === id && !r.released_at).reduce((s, r) => s + r.quantity, 0);
+const apartadoPara = (pid, cid) => S.reservations.filter(r => r.project_id === pid && r.component_id === cid && !r.released_at).reduce((s, r) => s + r.quantity, 0);
+// Libres: ni prestados ni apartados. En la caja: todo lo que no está prestado.
+const disponibles = c => Math.max(0, c.quantity - prestadas(c.id) - apartadas(c.id));
+const enCaja = c => Math.max(0, c.quantity - prestadas(c.id));
+const hoy = () => new Date().toLocaleDateString('en-CA');
+const pesos = n => new Intl.NumberFormat('es-CO', { style: 'currency', currency: 'COP', maximumFractionDigits: 0 }).format(n || 0);
+// Categorías a las que se les arma la ficha sola (resistencias y capacitores ya dicen todo en el nombre).
+const CATS_LOTE = CATS_FICHA.filter(c => !['Resistencias', 'Capacitores'].includes(c));
 const iniciales = n => (n || '?').trim().split(/\s+/).map(p => p[0]).slice(0, 2).join('').toUpperCase();
 const nombreCaja = n => (n ? `Caja ${n}` : 'Sin caja');
 
@@ -213,9 +224,9 @@ async function cargarTodo() {
   const [members, components, boxes, loans, activity, observations] = await Promise.all(
     [store.members(), ...['components', 'boxes', 'loans', 'activity', 'observations'].map(t => store.list(t))]);
   Object.assign(S, { members, components, boxes, loans, activity, observations });
-  const [projects, shopping, loan_requests, public_links] = await Promise.all(
-    ['projects', 'shopping', 'loan_requests', 'public_links'].map(t => store.list(t).catch(() => [])));
-  Object.assign(S, { projects, shopping, loan_requests, public_links });
+  const [projects, shopping, loan_requests, public_links, reservations] = await Promise.all(
+    ['projects', 'shopping', 'loan_requests', 'public_links', 'reservations'].map(t => store.list(t).catch(() => [])));
+  Object.assign(S, { projects, shopping, loan_requests, public_links, reservations });
 }
 
 // ¿Hay que comprar más? Agotado sin mínimo, o menos del mínimo que pusieron.
@@ -233,6 +244,7 @@ async function entrar() {
   $('#btn-yo').textContent = iniciales(S.me.name);
   render();
   if (store.mode === 'nube' && 'Notification' in window && Notification.permission === 'granted') activarPush(true);
+  avisarVencidos().catch(e => console.warn('vencidos', e));
 }
 
 function pantallaAcceso(error = '', elegido = localStorage.getItem('inv-ultimo-nombre') || '') {
@@ -289,7 +301,7 @@ function cambioRemoto(table, p) {
     try {
       for (const t of tablas) S[t] = await store.list(t);
     } catch (e) { console.error(e); }
-    if (document.activeElement?.matches('#p-idea, #p-idea2, #calc-valor')) { pintarBadge(); return; }
+    if (document.activeElement?.matches('#p-idea, #p-idea2, #calc-valor, #rev-n, .calc-panel input')) { pintarBadge(); return; }
     if (!$('#sheet').classList.contains('oculto') && tablas.every(t => t === 'activity')) { pintarBadge(); return; }
     render();
   }, 150);
@@ -315,13 +327,13 @@ function ruta() {
 function render() {
   if (!S.me) return;
   const { vista, arg } = ruta();
-  const tab = { comp: 'inventario', caja: 'cajas', proyecto: 'proyectos', compras: 'inventario', calculadora: 'inventario' }[vista] || vista;
+  const tab = { comp: 'inventario', caja: 'cajas', proyecto: 'proyectos', compras: 'inventario', calculadora: 'inventario', revisar: 'cajas' }[vista] || vista;
   $('.btn-ia').classList.toggle('activo', tab === 'proyectos');
   document.querySelectorAll('.tabs a').forEach(a => a.classList.toggle('activo', a.dataset.tab === tab));
   document.documentElement.style.setProperty('--barra-alto', $('.barra').offsetHeight + 'px');
   const v = $('#vista');
   const vistas = { inventario: vistaInventario, comp: vistaComponente, cajas: vistaCajas, caja: vistaCaja, prestamos: vistaPrestamos, novedades: vistaNovedades, proyectos: vistaProyectos, proyecto: vistaProyecto,
-    compras: vistaCompras, calculadora: vistaCalculadora };
+    compras: vistaCompras, calculadora: vistaCalculadora, revisar: vistaRevisar };
   (vistas[vista] || vistaInventario)(v, arg);
   if (store.mode === 'nube') $('#modo').textContent = `${S.components.length} componentes`;
   pintarBadge();
@@ -346,7 +358,7 @@ function tarjetaComp(c) {
     <div class="thumb">${c.photo_url ? `<img src="${esc(c.photo_url)}" alt="" loading="lazy">` : `<span class="sigla">${SIGLA_CAT[c.category] || '··'}</span>`}</div>
     <div class="crece">
       <div class="nombre">${esc(c.name)}</div>
-      <div class="sub"><span>${esc(c.category)}</span>${c.quantity === 0 ? '<span class="etq agotado">Agotado</span>' : bajoMinimo(c) ? '<span class="etq prestado">Quedan pocos</span>' : ''}${prest ? `<span class="etq prestado">${prest} prestado${prest > 1 ? 's' : ''}</span>` : ''}</div>
+      <div class="sub"><span>${esc(c.category)}</span>${c.quantity === 0 ? '<span class="etq agotado">Agotado</span>' : bajoMinimo(c) ? '<span class="etq prestado">Quedan pocos</span>' : ''}${prest ? `<span class="etq prestado">${prest} prestado${prest > 1 ? 's' : ''}</span>` : ''}${apartadas(c.id) ? `<span class="etq ext">${apartadas(c.id)} apartado${apartadas(c.id) > 1 ? 's' : ''}</span>` : ''}</div>
     </div>
     <div class="lado">
       <span class="caja-pill ${c.box ? '' : 'sin'}">${nombreCaja(c.box)}</span>
@@ -367,12 +379,69 @@ function vistaInventario(v) {
     </div>
     ${instalable ? `<div class="tarjeta instalar"><span class="ico-caja">${ico('movil')}</span><div class="crece peq"><b>Instálala en tu celular</b><div class="suave">Para abrirla como app y recibir avisos.</div></div><button class="btn chico acento" data-action="instalar">Cómo</button><button class="cerrar-x" data-action="no-instalar" aria-label="Ocultar">${ico('x')}</button></div>` : ''}
     ${pedirAvisos ? `<div class="tarjeta instalar"><span class="ico-caja">${ico('campana')}</span><div class="crece peq"><b>Activa los avisos</b><div class="suave">Para enterarte cuando alguien agregue, saque o preste algo.</div></div><button class="btn chico acento" data-action="activar-push">Activar</button></div>` : ''}
+    ${!S.q && !S.cat ? avisoVencidos() : ''}
     ${!S.q && !S.cat ? atajos() : ''}
     ${!S.q && !S.cat ? `<a class="tarjeta instalar enlace-ia" href="#proyectos"><span class="ico-caja">${ico('ia')}</span><div class="crece peq"><b>¿Tienes un proyecto?</b><div class="suave">La IA revisa si les alcanza con lo que hay o qué falta comprar.</div></div>${ico('sig')}</a>` : ''}
     <div id="lista"></div>`;
   const q = $('#q');
   q.oninput = () => { S.q = q.value; pintarLista(); };
   pintarLista();
+}
+
+// ------------------------------------------------------------ préstamos vencidos
+const vencidos = () => S.loans.filter(l => !l.returned_at && l.due_at && l.due_at < hoy());
+const diasDe = l => Math.max(0, Math.round((new Date(hoy()) - new Date(l.due_at)) / 864e5));
+
+function avisoVencidos() {
+  const vs = vencidos();
+  if (!vs.length) return '';
+  const l = vs[0];
+  return `<a class="tarjeta instalar vencidos" href="#prestamos"><span class="ico-caja">${ico('alerta')}</span>
+    <div class="crece peq"><b>${vs.length === 1 ? '1 préstamo vencido' : `${vs.length} préstamos vencidos`}</b>
+    <div class="suave">${esc(l.borrower_name)} debía devolver ${esc(l.component_name)}${diasDe(l) ? ` hace ${diasDe(l)} día${diasDe(l) === 1 ? '' : 's'}` : ' hoy'}${vs.length > 1 ? ' y más' : ''}.</div></div>${ico('sig')}</a>`;
+}
+
+// Una vez al día (desde el primer celular que abra la app) avisa a todos de los
+// préstamos vencidos. Cada préstamo se recuerda como máximo cada 3 días.
+async function avisarVencidos() {
+  const clave = `inv-vencidos-${hoy()}`;
+  if (localStorage.getItem(clave) || !S.me) return;
+  localStorage.setItem(clave, '1');
+  const hace3 = new Date(Date.now() - 3 * 864e5).toISOString();
+  for (const l of vencidos()) {
+    const ya = S.activity.some(a => (a.kind === 'vencido' || a.kind === 'recordatorio') && a.component_id === l.component_id
+      && a.detail.includes(l.borrower_name) && a.created_at > hace3);
+    if (ya) continue;
+    const d = diasDe(l);
+    const a = await store.insert('activity', {
+      id: uuid(), kind: 'vencido', component_id: l.component_id, component_name: l.component_name,
+      actor_email: S.me.email, actor_name: 'Recordatorio:',
+      detail: `${l.borrower_name} debía devolver ${l.quantity} × ${l.component_name} el ${fecha(l.due_at + 'T12:00:00')}${d ? ` (hace ${d} día${d === 1 ? '' : 's'})` : ''}.`,
+    });
+    store.notify(a.id);
+  }
+}
+
+function mensajeRecordatorio(l) {
+  return `Hola ${l.borrower_name.split(/[ (]/)[0]}, te escribimos del grupo del inventario: tienes prestado ${l.quantity} × ${l.component_name} desde el ${fecha(l.lent_at)}${l.due_at ? ` y quedamos en que lo devolvías el ${fecha(l.due_at + 'T12:00:00')}` : ''}. ¿Lo puedes devolver pronto? ¡Gracias!`;
+}
+
+async function recordar(l) {
+  if (l.borrower_kind === 'externo') {
+    const link = enlaceContacto(l.borrower_contact);
+    const texto = mensajeRecordatorio(l);
+    if (link?.startsWith('https://wa.me/')) window.open(`${link}?text=${encodeURIComponent(texto)}`, '_blank', 'noopener');
+    else if (link?.startsWith('mailto:')) location.href = `${link}?subject=${encodeURIComponent('Préstamo del inventario')}&body=${encodeURIComponent(texto)}`;
+    else {
+      try { await navigator.clipboard.writeText(texto); toast('Mensaje copiado: pégalo donde le escribes.'); }
+      catch { toast('No tiene celular ni correo registrado.', 'error'); return; }
+    }
+    await registrar('recordatorio', { id: l.component_id, name: l.component_name }, `le escribió a ${l.borrower_name} para que devuelva ${l.quantity} × ${l.component_name}`).catch(() => {});
+    return;
+  }
+  await intentar(() => registrar('recordatorio', { id: l.component_id, name: l.component_name },
+    `le recuerda a ${l.borrower_name} que devuelva ${l.quantity} × ${l.component_name}${l.due_at ? ` (era para el ${fecha(l.due_at + 'T12:00:00')})` : ''}`));
+  toast(`Listo: a ${l.borrower_name.split(' ')[0]} le llega el aviso en el celular.`);
 }
 
 // Accesos rápidos del inicio: lista de compras y calculadora.
@@ -382,7 +451,7 @@ function atajos() {
     <a class="tarjeta atajo" href="#compras"><span class="ico-caja">${ico('carrito')}</span>
       <span class="crece"><b>Lista de compras</b><span class="peq suave">${pend ? `${pend} por comprar` : 'Nada pendiente'}${acaban ? ` · ${acaban} se acaba${acaban === 1 ? '' : 'n'}` : ''}</span></span></a>
     <a class="tarjeta atajo" href="#calculadora"><span class="ico-caja">${ico('resistencia')}</span>
-      <span class="crece"><b>Calculadora</b><span class="peq suave">Colores de resistencias</span></span></a>
+      <span class="crece"><b>Calculadoras</b><span class="peq suave">Resistencias, LED, Ohm…</span></span></a>
   </div>`;
 }
 
@@ -414,7 +483,7 @@ function vistaComponente(v, id) {
   const caja = cajaPorNum(c.box);
   const activos = S.loans.filter(l => l.component_id === c.id && !l.returned_at);
   const obs = S.observations.filter(o => o.component_id === c.id).sort((a, b) => a.created_at.localeCompare(b.created_at));
-  const disp = disponibles(c);
+  const disp = disponibles(c), apart = apartadas(c.id);
   v.innerHTML = `
     <a class="volver" href="#inventario">${ico('atras')} Volver</a>
     <h2 style="margin-bottom:10px">${esc(c.name)}</h2>
@@ -430,10 +499,11 @@ function vistaComponente(v, id) {
       ${caja?.description ? `<div class="peq">${esc(caja.description)}</div>` : ''}</div>${ico('sig')}
     </a>
 
-    <div class="cantidades">
+    <div class="cantidades ${apart ? 'cuatro' : ''}">
       <div><b>${c.quantity}</b><span>en total</span></div>
-      <div><b>${disp}</b><span>en la caja</span></div>
-      <div><b>${c.quantity - disp}</b><span>prestados</span></div>
+      <div><b>${disp}</b><span>${apart ? 'libres' : 'en la caja'}</span></div>
+      ${apart ? `<div><b>${apart}</b><span>apartados</span></div>` : ''}
+      <div><b>${prestadas(c.id)}</b><span>prestados</span></div>
     </div>
     ${bajoMinimo(c) ? `<div class="aviso amarillo">${ico('carrito')} <span class="crece">${c.quantity === 0 ? '<b>Se acabó.</b>' : `<b>Quedan pocos:</b> el mínimo es ${c.min_quantity}.`}
       ${porComprar().some(s => s.component_id === c.id) ? ' Ya está en la lista de compras.' : ''}</span>
@@ -444,9 +514,11 @@ function vistaComponente(v, id) {
     </div>
     <div class="botones" style="margin-top:8px">
       <button class="btn acento" data-action="prestar" data-id="${c.id}" ${disp ? '' : 'disabled'}>${ico('prestamo')} Prestar</button>
+      <button class="btn" data-action="apartar" data-id="${c.id}" ${disp ? '' : 'disabled'}>${ico('nota')} Apartar</button>
     </div>
 
     ${activos.length ? `<h3>Quién lo tiene ahora</h3><div class="lista">${activos.map(tarjetaPrestamo).join('')}</div>` : ''}
+    ${apart ? `<h3>Apartados</h3><div class="lista">${S.reservations.filter(r => r.component_id === c.id && !r.released_at).map(tarjetaApartado).join('')}</div>` : ''}
 
     ${c.notes ? `<h3>Descripción</h3><div class="tarjeta" style="white-space:pre-wrap">${esc(c.notes)}</div>` : ''}
 
@@ -578,7 +650,7 @@ function vistaCajas(v) {
         ${b.photo_url ? `<img class="caja-foto" src="${esc(b.photo_url)}" alt="Foto de la caja ${b.number}" loading="lazy">` : ''}
         <span class="num">${b.number}</span>
         <span class="desc">${esc(b.description) || '<i>Sin descripción</i>'}</span>
-        <span class="peq">${comps.length} componente${comps.length === 1 ? '' : 's'}</span></button>`;
+        <span class="peq">${comps.length} componente${comps.length === 1 ? '' : 's'}${b.reviewed_at ? ` · revisada ${hace(b.reviewed_at)}` : ''}</span></button>`;
     }).join('')}</div>` : `<div class="tarjeta vacio"><div class="grande">${ico('caja')}</div><p>No hay cajas todavía.</p><p class="suave">Numeren físicamente las cajas (marcador o etiqueta) y créenlas aquí. También se crean solas al registrar un componente con un número de caja nuevo.</p></div>`}
     ${sinCaja.length ? `<h3>Sin caja asignada (${sinCaja.length})</h3><div class="lista">${sinCaja.map(tarjetaComp).join('')}</div>` : ''}`;
 }
@@ -596,7 +668,10 @@ function vistaCaja(v, arg) {
     </div>
     ${botonesFoto(b.photo_url)}` : ''}
     ${b ? `<div class="botones"><button class="btn chico" data-action="editar-caja" data-n="${n}">${ico('editar')} Editar caja</button>
-      <button class="btn chico" data-action="nuevo" data-caja="${n}">${ico('mas')} Agregar a esta caja</button></div>` : '<p class="suave">Esta caja no existe.</p>'}
+      <button class="btn chico" data-action="nuevo" data-caja="${n}">${ico('mas')} Agregar a esta caja</button></div>
+      ${comps.length ? `<div class="tarjeta fila revisar-caja"><span class="ico-caja">${ico('check')}</span><div class="crece peq"><b>Revisar esta caja</b>
+        <div class="suave">${b.reviewed_at ? `Última revisión ${hace(b.reviewed_at)} (${esc(b.reviewed_by || '—')}).` : 'Nunca se ha revisado.'} Cuenten lo que hay, uno por uno.</div></div>
+        <button class="btn chico acento" data-action="revisar-caja" data-n="${n}">Empezar</button></div>` : ''}` : '<p class="suave">Esta caja no existe.</p>'}
     <h3>Contenido (${comps.length})</h3>
     <div class="lista">${comps.map(tarjetaComp).join('') || '<p class="suave">La caja está vacía.</p>'}</div>`;
   if (b) conectarBotonesFoto(`caja-${n}`, async url => {
@@ -615,8 +690,9 @@ function estadoProyecto(p) {
   const r = p.result || {};
   const partes = (r.tengo || []).map(t => {
     const c = compById(t.component_id);
-    const hay = c ? disponibles(c) : 0;
-    return { ...t, c, hay, faltan: Math.max(0, t.cantidad - hay) };
+    const hay = c ? disponibles(c) + apartadoPara(p.id, c.id) : 0;
+    const apartado = c ? apartadoPara(p.id, c.id) : 0;
+    return { ...t, c, hay, apartado, faltan: Math.max(0, t.cantidad - hay) };
   });
   const comprar = [
     ...partes.filter(t => t.faltan).map(t => ({
@@ -707,10 +783,11 @@ function vistaProyecto(v, id) {
       <button class="btn" data-action="compartir-compras" data-id="${p.id}">${ico('compartir')} Compartir</button></div>` : ''}
 
     <h3>Lo que ya tienen (${e.partes.filter(t => t.hay).length})</h3>
+    ${botonesApartarProyecto(p, e)}
     <div class="lista">${e.partes.filter(t => t.hay).map(t => `<a class="comp" href="#comp/${t.component_id}">
       <span class="thumb">${t.c.photo_url ? `<img src="${esc(t.c.photo_url)}" alt="" loading="lazy">` : `<span class="sigla">${SIGLA_CAT[t.c.category] || '··'}</span>`}</span>
       <div class="crece"><div class="nombre">${esc(t.c.name)}</div><div class="sub">${esc(sinRef(t.para_que))}</div>${t.nota ? `<div class="sub nota-ia">${esc(sinRef(t.nota))}</div>` : ''}</div>
-      <div class="lado"><span class="caja-pill ${t.c.box ? '' : 'sin'}">${nombreCaja(t.c.box)}</span><span class="qty">${t.faltan ? `necesita ${t.cantidad}, hay ${t.hay}` : `usa ${t.cantidad} de ${t.hay}`}</span></div></a>`).join('') || '<p class="suave">Nada del inventario sirve para este proyecto.</p>'}</div>
+      <div class="lado"><span class="caja-pill ${t.c.box ? '' : 'sin'}">${nombreCaja(t.c.box)}</span><span class="qty">${t.faltan ? `necesita ${t.cantidad}, hay ${t.hay}` : `usa ${t.cantidad} de ${t.hay}`}</span>${t.apartado ? `<span class="etq ext">${t.apartado} apartado${t.apartado > 1 ? 's' : ''}</span>` : ''}</div></a>`).join('') || '<p class="suave">Nada del inventario sirve para este proyecto.</p>'}</div>
 
     ${p.result?.dudas?.length ? `<h3>La IA pregunta</h3><div class="tarjeta"><ul class="dudas">${p.result.dudas.map(d => `<li>${esc(sinRef(d))}</li>`).join('')}</ul></div>` : ''}
 
@@ -755,7 +832,6 @@ const faltaParaMinimo = c => Math.max(1, (c.min_quantity ?? 0) - c.quantity);
 function vistaCompras(v) {
   const pend = porComprar();
   const sug = sugerenciasCompra();
-  const hechas = S.shopping.filter(x => x.bought_at).sort((a, b) => b.bought_at.localeCompare(a.bought_at)).slice(0, 15);
   v.innerHTML = `
     <a class="volver" href="#inventario">${ico('atras')} Volver</a>
     <div class="fila entre"><h2>Lista de compras</h2><button class="btn chico acento" data-action="agregar-compra">${ico('mas')} Agregar</button></div>
@@ -780,9 +856,73 @@ function vistaCompras(v) {
         <button class="btn chico" data-action="sugerencia-compra" data-id="${c.id}">${ico('mas')} A la lista</button></div>`).join('')}</div>` : ''}
     <p class="ayuda">Aquí salen solos los que se acaban. Para que avise antes, edita el componente y llena «Avisar cuando queden menos de». Si algo no se va a volver a comprar, ponle 0.</p>
 
-    ${hechas.length ? `<h3>Ya comprado</h3><div class="lista">${hechas.map(x => `<div class="tarjeta peq fila entre">
-      <span>${x.quantity} × ${esc(x.name)}</span><span class="suave">${esc(x.bought_by || '')} · ${hace(x.bought_at)}</span></div>`).join('')}</div>` : ''}`;
+    ${seccionGastos()}`;
 }
+
+// ------------------------------------------------------------ gastos del mes
+const mesDe = iso => new Date(iso).toLocaleDateString('en-CA').slice(0, 7);
+const nombreMes = m => { const [y, n] = m.split('-').map(Number); return new Date(y, n - 1, 1).toLocaleDateString('es-CO', { month: 'long', year: 'numeric' }); };
+const precioDe = t => { const d = String(t ?? '').replace(/\D/g, ''); return d ? Number(d) : null; };
+
+// Cuentas del mes: cuánto puso cada uno y quién le debe a quién para quedar parejos.
+function cuentasMes(mes) {
+  const compras = S.shopping.filter(x => x.bought_at && mesDe(x.bought_at) === mes).sort((a, b) => b.bought_at.localeCompare(a.bought_at));
+  const nombres = S.members.map(m => m.name);
+  const conPrecio = compras.filter(x => x.price != null && nombres.includes(x.paid_by));
+  const total = conPrecio.reduce((s, x) => s + Number(x.price), 0);
+  const cuota = nombres.length ? total / nombres.length : 0;
+  const personas = nombres.map(n => {
+    const puso = conPrecio.filter(x => x.paid_by === n).reduce((s, x) => s + Number(x.price), 0);
+    return { n, puso, saldo: puso - cuota };
+  });
+  // Los que pusieron menos le pagan a los que pusieron más (con el menor número de pagos).
+  const deben = personas.filter(x => x.saldo < -0.5).map(x => ({ n: x.n, v: -x.saldo })).sort((a, b) => b.v - a.v);
+  const reciben = personas.filter(x => x.saldo > 0.5).map(x => ({ n: x.n, v: x.saldo })).sort((a, b) => b.v - a.v);
+  const pagos = [];
+  for (let i = 0, j = 0; i < deben.length && j < reciben.length;) {
+    const v = Math.min(deben[i].v, reciben[j].v);
+    if (Math.round(v) > 0) pagos.push({ de: deben[i].n, a: reciben[j].n, v: Math.round(v) });
+    deben[i].v -= v; reciben[j].v -= v;
+    if (deben[i].v < 0.5) i++;
+    if (reciben[j].v < 0.5) j++;
+  }
+  return { compras, total, cuota, personas, pagos, sinPrecio: compras.filter(x => x.price == null).length };
+}
+
+function seccionGastos() {
+  const hechas = S.shopping.filter(x => x.bought_at);
+  if (!hechas.length) return '';
+  const meses = [...new Set([mesDe(ahora()), ...hechas.map(x => mesDe(x.bought_at))])].sort().reverse();
+  if (!meses.includes(S.gastosMes)) S.gastosMes = meses[0];
+  const k = cuentasMes(S.gastosMes);
+  const max = Math.max(1, ...k.personas.map(x => x.puso));
+  return `<h3>Gastos</h3>
+    ${meses.length > 1 ? `<select class="campo" data-cambio="gastos-mes" style="margin-bottom:8px">${meses.map(m => `<option value="${m}" ${m === S.gastosMes ? 'selected' : ''}>${nombreMes(m)}</option>`).join('')}</select>` : ''}
+    <div class="tarjeta gastos">
+      <div class="fila entre"><span>Total de ${nombreMes(S.gastosMes)}</span><b class="total">${pesos(k.total)}</b></div>
+      ${k.total ? `${k.personas.map(x => `<div class="persona"><div class="fila entre peq"><span>${esc(x.n)}</span><span>${pesos(x.puso)}</span></div>
+        <div class="barra-gasto"><span style="width:${(x.puso / max * 100).toFixed(1)}%"></span></div></div>`).join('')}
+      <div class="cuentas">${k.pagos.length
+        ? `Para quedar parejos (${pesos(k.cuota)} cada uno):<br>${k.pagos.map(x => `<b>${esc(x.de)}</b> le debe <b>${pesos(x.v)}</b> a <b>${esc(x.a)}</b>`).join('<br>')}`
+        : `${ico('check')} Están parejos: cada uno puso ${pesos(k.cuota)}.`}</div>
+      <div class="botones" style="margin-top:8px"><button class="btn chico" data-action="compartir-gastos">${ico('compartir')} Compartir las cuentas</button></div>`
+      : '<p class="suave peq" style="margin:6px 0 0">Todavía no hay precios este mes. Al marcar «Ya lo compré» se pregunta cuánto costó y quién pagó.</p>'}
+    </div>
+    ${k.compras.length ? `<div class="lista" style="margin-top:8px">${k.compras.map(x => `<div class="tarjeta peq comprado">
+      <div class="crece"><div>${x.quantity} × ${esc(x.name)}</div>
+        <div class="suave">${x.price != null ? `${pesos(x.price)} · pagó ${esc(x.paid_by || '—')}` : 'sin precio'}${x.store ? ` · ${esc(x.store)}` : ''} · ${hace(x.bought_at)}</div></div>
+      <button class="btn chico" data-action="precio-compra" data-id="${x.id}" aria-label="Editar precio">${x.price != null ? ico('editar') : '$'}</button></div>`).join('')}</div>` : ''}
+    ${k.sinPrecio ? `<p class="ayuda">${k.sinPrecio === 1 ? 'Una compra no tiene' : `${k.sinPrecio} compras no tienen`} precio: no cuenta${k.sinPrecio === 1 ? '' : 'n'} en las cuentas. Si algo no era para el grupo, déjalo sin precio.</p>` : ''}`;
+}
+
+function textoGastos() {
+  const k = cuentasMes(S.gastosMes);
+  return [`Gastos del inventario — ${nombreMes(S.gastosMes)}`, `Total: ${pesos(k.total)} (${pesos(k.cuota)} cada uno)`, '',
+    ...k.personas.map(x => `${x.n} puso ${pesos(x.puso)}`), '',
+    ...(k.pagos.length ? k.pagos.map(x => `${x.de} le debe ${pesos(x.v)} a ${x.a}`) : ['Estamos parejos.'])].join('\n');
+}
+
+const tiendas = () => [...new Set(S.shopping.map(x => x.store).filter(Boolean))].slice(0, 20);
 
 function formCompra(x = null, preset = {}) {
   const raiz = abrirHoja(`
@@ -831,23 +971,51 @@ async function agregarCompra(item, avisar = true) {
   return fila;
 }
 
-async function marcarComprado(x) {
-  const c = compById(x.component_id);
-  const opciones = c
-    ? [{ valor: 'sumar', texto: `Sí, y ya lo guardé en la ${nombreCaja(c.box).toLowerCase()}`, clase: 'prim' }, { valor: 'solo', texto: 'Sí, pero aún no lo guardo' }]
-    : [{ valor: 'solo', texto: 'Sí, ya lo compré', clase: 'prim' }];
-  const r = await preguntar('¿Ya lo compraron?', `${x.quantity} × <b>${esc(x.name)}</b>${c ? `<br><br>Si ya lo guardaste, se suman ${x.quantity} a los ${c.quantity} que hay.` : ''}`, opciones);
-  if (!r) return;
-  await intentar(async () => {
-    await store.update('shopping', x.id, { bought_by: S.me.name, bought_at: ahora() });
-    if (r === 'sumar') {
-      const actual = compById(c.id) || c;
-      const q = actual.quantity + x.quantity;
-      await store.update('components', c.id, { quantity: q, updated_by: S.me.name, updated_at: ahora() });
-      await registrar('sumo', c, `compró ${x.quantity} × ${c.name} (ahora hay ${q}) — caja ${c.box ?? '—'}`);
-    } else await registrar('compra', { id: x.component_id, name: x.name }, `compró ${x.quantity} × ${x.name}`);
-    toast('Listo, marcado como comprado');
-  });
+// Marca como comprado (o corrige el precio de algo ya comprado).
+function marcarComprado(x, soloPrecio = false) {
+  const c = soloPrecio ? null : compById(x.component_id);
+  const raiz = abrirHoja(`
+    <h2>${soloPrecio ? 'Precio de la compra' : 'Ya lo compré'}</h2>
+    <p style="margin-top:-6px">${x.quantity} × <b>${esc(x.name)}</b></p>
+    <form id="f-cpr">
+      <div class="dos">
+        <div><label for="cp-precio">¿Cuánto costó todo?</label><input id="cp-precio" class="campo" inputmode="numeric" autocomplete="off" placeholder="Ej: 12.000" value="${x.price != null ? Number(x.price).toLocaleString('es-CO') : ''}"></div>
+        <div><label for="cp-quien">¿Quién pagó?</label><select id="cp-quien" class="campo">${S.members.map(m => `<option ${(x.paid_by || S.me.name) === m.name ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select></div>
+      </div>
+      <label for="cp-tienda">¿Dónde? <span class="suave">(opcional)</span></label>
+      <input id="cp-tienda" class="campo" maxlength="80" list="cp-tiendas" autocomplete="off" placeholder="Ej: la tienda de la 19, MercadoLibre" value="${esc(x.store || '')}">
+      <datalist id="cp-tiendas">${tiendas().map(t => `<option value="${esc(t)}">`).join('')}</datalist>
+      ${c ? `<label class="marca"><input type="checkbox" id="cp-sumar" checked> <span>Ya lo guardé en la ${nombreCaja(c.box).toLowerCase()}: sumar ${x.quantity} a los ${c.quantity} que hay</span></label>` : ''}
+      <p class="ayuda">El precio es opcional; con él se arman las cuentas del mes (quién ha puesto cuánto). Si no era para el grupo, déjalo vacío.</p>
+      <p class="error" id="cp-error"></p>
+      <div class="botones"><button type="button" class="btn" data-action="cerrar">Cancelar</button><button class="btn prim">${ico('check')} ${soloPrecio ? 'Guardar' : 'Listo'}</button></div>
+    </form>`);
+  const precio = $('#cp-precio', raiz);
+  precio.oninput = () => { const n = precioDe(precio.value); precio.value = n != null ? n.toLocaleString('es-CO') : ''; };
+  if (!soloPrecio) setTimeout(() => precio.focus(), 50);
+  $('#f-cpr', raiz).onsubmit = async e => {
+    e.preventDefault();
+    const price = precioDe(precio.value);
+    const datos = { price, paid_by: price != null ? $('#cp-quien', raiz).value : null, store: $('#cp-tienda', raiz).value.trim() || null };
+    const sumar = $('#cp-sumar', raiz)?.checked;
+    const cuanto = price != null ? ` por ${pesos(price)}${datos.paid_by !== S.me.name ? ` (pagó ${datos.paid_by})` : ''}` : '';
+    try {
+      if (soloPrecio) {
+        await store.update('shopping', x.id, datos);
+        await registrar('compra', { id: x.component_id, name: x.name }, `anotó el precio de ${x.quantity} × ${x.name}: ${price != null ? pesos(price) : 'sin precio'}`);
+      } else {
+        await store.update('shopping', x.id, { ...datos, bought_by: S.me.name, bought_at: ahora() });
+        if (sumar) {
+          const actual = compById(c.id) || c;
+          const q = actual.quantity + x.quantity;
+          await store.update('components', c.id, { quantity: q, updated_by: S.me.name, updated_at: ahora() });
+          await registrar('sumo', c, `compró ${x.quantity} × ${c.name}${cuanto} (ahora hay ${q}) — caja ${c.box ?? '—'}`);
+        } else await registrar('compra', { id: x.component_id, name: x.name }, `compró ${x.quantity} × ${x.name}${cuanto}`);
+      }
+      cerrarHoja();
+      toast(soloPrecio ? 'Precio guardado' : 'Listo, marcado como comprado');
+    } catch (ex) { $('#cp-error', raiz).textContent = ex.message; }
+  };
 }
 
 async function compartirTexto(text) {
@@ -880,18 +1048,41 @@ async function proyectoALista(p) {
   });
 }
 
-// ------------------------------------------------------------ vista: calculadora de resistencias
+// ------------------------------------------------------------ vista: calculadoras
+const CALCS = [['res', 'Resistencias'], ['led', 'LED'], ['ohm', 'Ley de Ohm'], ['div', 'Divisor'], ['cap', 'Capacitores'], ['bat', 'Batería']];
+
 function vistaCalculadora(v) {
   v.innerHTML = `
     <a class="volver" href="#inventario">${ico('atras')} Volver</a>
-    <h2>Calculadora de resistencias</h2>
+    <h2>Calculadoras</h2>
+    <div class="chips calc-tabs">${CALCS.map(([k, t]) => `<button class="chip ${S.calcTab === k ? 'activo' : ''}" data-action="calc-tab" data-t="${k}">${t}</button>`).join('')}</div>
+    <div class="calc-panel" id="calc-panel"></div>`;
+  const fn = { res: calcResistencias, led: calcLed, ohm: calcOhm, div: calcDivisor, cap: calcCap, bat: calcBateria }[S.calcTab] || calcResistencias;
+  fn($('#calc-panel'));
+}
+
+// Campo de una calculadora: lo escrito se guarda en S.cv para que no se borre al refrescar.
+const cIn = (id, label, ph, extra = '') => `<div><label for="${id}">${label}</label><input id="${id}" class="campo" inputmode="decimal" autocomplete="off" placeholder="${ph}" value="${esc(S.cv[id] ?? '')}" ${extra}></div>`;
+const cChips = (k, items, texto, valor) => `<div class="chips calc-preset">${items.map(x => `<button class="chip" data-action="calc-set" data-k="${k}" data-v="${valor(x)}">${texto(x)}</button>`).join('')}</div>`;
+const pct = x => `${(x * 100).toLocaleString('es-CO', { maximumFractionDigits: 1 })} %`;
+
+// ¿Hay resistencias de ese valor en el inventario?
+function tienenResistencia(ohm, el) {
+  const tienen = S.components.filter(c => c.category === 'Resistencias' && Math.abs((R.ohmDeNombre(c.name) || -1) - ohm) < ohm * 1e-6);
+  el.innerHTML = `<h3>¿La tienen?</h3>${tienen.length
+    ? `<div class="lista">${tienen.map(tarjetaComp).join('')}</div>`
+    : `<p class="suave">No hay resistencias de ${R.formatoOhm(ohm)} registradas.</p>
+       <button class="btn chico" data-action="agregar-compra" data-nombre="Resistencia ${R.formatoOhm(ohm)}">${ico('carrito')} Anotar en la lista de compras</button>`}`;
+}
+
+function calcResistencias(p) {
+  p.innerHTML = `
     <div class="segmento">${[3, 4, 5, 6].map(n => `<button class="${S.calc.nb === n ? 'activo' : ''}" data-action="calc-nb" data-nb="${n}">${n} bandas</button>`).join('')}</div>
     <div class="tarjeta centro calc-res" id="calc-res"></div>
     <div id="calc-bandas"></div>
     <h3>Al revés: ¿qué colores tiene?</h3>
     <input id="calc-valor" class="campo" placeholder="Escribe el valor. Ej: 4k7, 220, 1M, 2,2k" autocomplete="off" inputmode="text">
     <p class="ayuda" id="calc-aviso"></p>
-    <h3>¿La tienen?</h3>
     <div id="calc-tienen"></div>`;
   $('#calc-valor').oninput = e => {
     const ohm = R.ohmDeTexto(e.target.value);
@@ -920,12 +1111,7 @@ function pintarCalc() {
     return `<div class="banda"><div class="peq"><b>${p.nombre}</b> <span class="suave">(${p.que})</span>: ${actual ? esc(actual.n) : '—'}</div>
       <div class="colores">${ops.map(o => `<button class="color ${o.i === sel[k] ? 'activo' : ''}" style="--c:${o.hex}" data-action="calc-color" data-b="${k}" data-c="${o.i}" title="${o.n}" aria-label="${o.n}"></button>`).join('')}</div></div>`;
   }).join('');
-  // ¿Hay resistencias de ese valor en el inventario?
-  const tienen = S.components.filter(c => c.category === 'Resistencias' && Math.abs((R.ohmDeNombre(c.name) || -1) - ohm) < ohm * 1e-6);
-  $('#calc-tienen').innerHTML = tienen.length
-    ? `<div class="lista">${tienen.map(tarjetaComp).join('')}</div>`
-    : `<p class="suave">No hay resistencias de ${R.formatoOhm(ohm)} registradas.</p>
-       <button class="btn chico" data-action="agregar-compra" data-nombre="Resistencia ${R.formatoOhm(ohm)}">${ico('carrito')} Anotar en la lista de compras</button>`;
+  tienenResistencia(ohm, $('#calc-tienen'));
 }
 
 // Al cambiar el número de bandas se conserva el valor.
@@ -936,9 +1122,477 @@ function calcCambiarBandas(nb) {
   render();
 }
 
+function calcLed(p) {
+  S.cv.led_vs ??= '5'; S.cv.led_vf ??= '2'; S.cv.led_ma ??= '20'; S.cv.led_n ??= '1';
+  p.innerHTML = `
+    <p class="ayuda" style="margin-top:0">¿Qué resistencia ponerle a un LED para que no se queme? Toca el color o escribe el voltaje de su hoja de datos.</p>
+    ${cChips('led_vf', C.LEDS, l => `<span class="punto" style="--c:${l.c}"></span>${l.n}`, l => l.vf)}
+    <div class="dos">
+      ${cIn('led_vs', 'Voltaje de la fuente (V)', 'Ej: 5')}
+      ${cIn('led_vf', 'Voltaje del LED (V)', 'Ej: 2')}
+      ${cIn('led_ma', 'Corriente (mA)', 'Ej: 20')}
+      ${cIn('led_n', 'LED en serie', '1', 'inputmode="numeric"')}
+    </div>
+    <div class="tarjeta centro calc-res" id="led-res"></div>
+    <p class="ayuda">20 mA es lo normal; los LED de alto brillo se ven bien con 5 a 10 mA. En un pin del ESP32 no pases de 12 mA.</p>
+    <div id="calc-tienen"></div>`;
+  const calcular = () => {
+    const out = $('#led-res', p), tien = $('#calc-tienen', p);
+    const r = C.led(C.num(S.cv.led_vs), C.num(S.cv.led_vf), C.num(S.cv.led_ma), Math.max(1, Math.round(C.num(S.cv.led_n) || 1)));
+    tien.innerHTML = '';
+    if (!r) { out.innerHTML = '<p class="suave" style="margin:0">Llena los tres datos de arriba.</p>'; return; }
+    if (r.error) { out.innerHTML = `<p class="error" style="margin:0">${esc(r.error)}</p>`; return; }
+    const b = R.bandasDeValor(r.rc, 4);
+    out.innerHTML = `${b ? R.dibujo(b.sel, 4) : ''}<div class="peq suave">Pon una resistencia de</div>
+      <div class="valor-res">${C.ohmios(r.rc)}</div>
+      ${Math.abs(r.rc - r.r) > r.r * 0.01 ? `<div class="peq">La cuenta da ${C.ohmios(r.r)}; se usa la comercial que sigue para no pasarse de corriente.</div>` : ''}
+      <div class="peq suave">Pasan ${C.amperios(r.ireal)} · la resistencia calienta ${C.vatios(r.p)} → sirve una de ${r.pot}</div>`;
+    tienenResistencia(r.rc, tien);
+  };
+  p.oninput = e => { if (e.target.id) S.cv[e.target.id] = e.target.value; calcular(); };
+  calcular();
+}
+
+const OHM = [['v', 'Voltaje', 'V', 'Ej: 5'], ['i', 'Corriente', 'mA', 'Ej: 20'], ['r', 'Resistencia', 'Ω', 'Ej: 220 o 4k7'], ['p', 'Potencia', 'W', 'Ej: 0,25']];
+function calcOhm(p) {
+  S.cv.ohm_orden ??= [];
+  p.innerHTML = `
+    <p class="ayuda" style="margin-top:0">Escribe <b>dos</b> de los cuatro datos y salen los otros dos. V = I × R y P = V × I.</p>
+    <div class="dos">${OHM.map(([k, n, u, ph]) => cIn('ohm_' + k, `${n} (${u})`, ph, k === 'r' ? 'inputmode="text"' : '')).join('')}</div>
+    <div class="tarjeta calc-res" id="ohm-res"></div>
+    <div class="botones"><button class="btn chico" data-action="calc-limpiar" data-pre="ohm_">Borrar todo</button></div>`;
+  const leer = k => {
+    const t = S.cv['ohm_' + k];
+    if (!String(t ?? '').trim()) return null;
+    if (k === 'r') return R.ohmDeTexto(t) || NaN;
+    const n = C.num(t);
+    return k === 'i' && Number.isFinite(n) ? n / 1000 : n;
+  };
+  const calcular = () => {
+    const d = Object.fromEntries(OHM.map(([k]) => [k, leer(k)]));
+    const out = $('#ohm-res', p);
+    const malos = OHM.filter(([k]) => Number.isNaN(d[k]) || d[k] === 0);
+    if (malos.length) { out.innerHTML = `<p class="error" style="margin:0">No entendí «${esc(malos[0][1].toLowerCase())}». Usa números, ej: 3,3 o 4k7.</p>`; return; }
+    const res = C.ohm(d, S.cv.ohm_orden);
+    if (!res) { out.innerHTML = '<p class="suave" style="margin:0">Faltan datos: escribe dos.</p>'; return; }
+    const llenos = OHM.filter(([k]) => d[k] != null).length;
+    const nombre = k => OHM.find(x => x[0] === k)[1].toLowerCase();
+    const fmt = { v: C.voltios, i: C.amperios, r: C.ohmios, p: C.vatios };
+    out.innerHTML = `<div class="ohm-grid">${OHM.map(([k, n]) => `<div class="${res.usados.includes(k) ? '' : 'calculado'}"><span>${n}</span><b>${fmt[k](res[k])}</b></div>`).join('')}</div>
+      ${llenos > 2 ? `<p class="ayuda" style="margin-bottom:0">Escribiste más de dos: se usaron los dos últimos (${nombre(res.usados[0])} y ${nombre(res.usados[1])}).</p>` : ''}
+      ${!res.usados.includes('p') ? `<p class="peq suave" style="margin-bottom:0">Si es una resistencia, que sea de ${C.potenciaComercial(res.p)} o más.</p>` : ''}`;
+  };
+  p.oninput = e => {
+    const id = e.target.id;
+    if (!id) return;
+    S.cv[id] = e.target.value;
+    const k = id.slice(4);
+    S.cv.ohm_orden = S.cv.ohm_orden.filter(x => x !== k);
+    if (e.target.value.trim()) S.cv.ohm_orden.push(k);
+    calcular();
+  };
+  calcular();
+}
+
+// Resistencias que tienen libres: { ohm, comps }.
+function resistenciasLibres() {
+  const m = new Map();
+  for (const c of S.components) {
+    if (c.category !== 'Resistencias' || !disponibles(c)) continue;
+    const o = R.ohmDeNombre(c.name);
+    if (!o) continue;
+    const k = Number(o.toPrecision(6));
+    m.set(k, [...(m.get(k) || []), c]);
+  }
+  return m;
+}
+
+function calcDivisor(p) {
+  S.cv.div_modo ??= 'sal'; S.cv.div_vin ??= '5';
+  const sal = S.cv.div_modo === 'sal';
+  p.innerHTML = `
+    <div class="segmento"><button class="${sal ? 'activo' : ''}" data-action="calc-set" data-k="div_modo" data-v="sal">¿Cuánto sale?</button><button class="${sal ? '' : 'activo'}" data-action="calc-set" data-k="div_modo" data-v="buscar">¿Qué resistencias uso?</button></div>
+    <div class="divisor-dibujo">Entrada ─ <b>R1</b> ─┬─ <b>Salida</b><br><span class="espacio">Entrada ─ R1 ─</span>└─ <b>R2</b> ─ GND</div>
+    <div class="dos">
+      ${cIn('div_vin', 'Voltaje de entrada (V)', 'Ej: 5')}
+      ${sal ? `${cIn('div_r1', 'R1, la de arriba (Ω)', 'Ej: 10k', 'inputmode="text"')}${cIn('div_r2', 'R2, la de abajo (Ω)', 'Ej: 20k', 'inputmode="text"')}`
+        : cIn('div_meta', 'Voltaje que quiero (V)', 'Ej: 3,3')}
+    </div>
+    <div class="tarjeta calc-res" id="div-res"></div>
+    <p class="ayuda">Un divisor sirve para señales (ej: bajar 5 V a 3,3 V para un pin del ESP32 o medir una batería). No sirve para alimentar motores ni módulos: el voltaje se cae apenas consumen.</p>`;
+  const calcular = () => {
+    const out = $('#div-res', p);
+    const vin = C.num(S.cv.div_vin);
+    if (!(vin > 0)) { out.innerHTML = '<p class="suave" style="margin:0">Escribe el voltaje de entrada.</p>'; return; }
+    if (sal) {
+      const r1 = R.ohmDeTexto(S.cv.div_r1 || ''), r2 = R.ohmDeTexto(S.cv.div_r2 || '');
+      if (!r1 || !r2) { out.innerHTML = '<p class="suave" style="margin:0">Escribe R1 y R2. Ej: 10k y 20k.</p>'; return; }
+      const vo = C.vout(vin, r1, r2), i = vin / (r1 + r2);
+      out.innerHTML = `<div class="centro"><div class="peq suave">Salida</div><div class="valor-res">${C.voltios(vo)}</div>
+        <div class="peq suave">Por el divisor pasan ${C.amperios(i)} · R1 calienta ${C.vatios(i * i * r1)}, R2 ${C.vatios(i * i * r2)}</div></div>`;
+      return;
+    }
+    const meta = C.num(S.cv.div_meta);
+    if (!(meta > 0)) { out.innerHTML = '<p class="suave" style="margin:0">Escribe el voltaje que quieres a la salida.</p>'; return; }
+    if (meta >= vin) { out.innerHTML = '<p class="error" style="margin:0">Un divisor solo puede dar menos voltaje que la entrada.</p>'; return; }
+    const libres = resistenciasLibres();
+    const tienen = C.mejorPar(vin, meta, [...libres.keys()]);
+    const e12 = C.mejorPar(vin, meta, C.valoresE12(100, 1e6));
+    const dondeEsta = o => { const cs = libres.get(Number(o.toPrecision(6))) || []; return cs.length ? ` <span class="caja-pill">${nombreCaja(cs[0].box)}</span>` : ''; };
+    const par = (x, conCaja) => `<div class="par-res"><span>R1 = <b>${C.ohmios(x.r1)}</b>${conCaja ? dondeEsta(x.r1) : ''}</span><span>R2 = <b>${C.ohmios(x.r2)}</b>${conCaja ? dondeEsta(x.r2) : ''}</span></div>
+      <div class="peq suave">Da ${C.voltios(x.vo)} (${x.err < 0.0005 ? 'exacto' : `se pasa por ${pct(x.err)}`})</div>`;
+    out.innerHTML = `
+      <div><b>Con las que tienen</b>${tienen && tienen.err < 0.05 ? par(tienen, true)
+        : `<p class="suave peq" style="margin:4px 0 0">${libres.size ? 'Con las que hay libres no sale algo cercano.' : 'No hay resistencias libres registradas.'}</p>`}</div>
+      ${e12 ? `<div style="margin-top:10px"><b>Con valores comunes (para comprar)</b>${par(e12, false)}</div>` : ''}`;
+  };
+  p.oninput = e => { if (e.target.id) S.cv[e.target.id] = e.target.value; calcular(); };
+  calcular();
+}
+
+function calcCap(p) {
+  p.innerHTML = `
+    <p class="ayuda" style="margin-top:0">Los capacitores pequeños traen un código de 3 números: los dos primeros son el valor y el tercero cuántos ceros, en picofaradios. Ej: 104 = 10 + 0000 pF = 100 nF.</p>
+    <div class="dos">
+      ${cIn('cap_cod', 'Código impreso', 'Ej: 104, 473J, 4R7', 'inputmode="text"')}
+      ${cIn('cap_val', 'O el valor', 'Ej: 100n, 0,1u, 22p', 'inputmode="text"')}
+    </div>
+    <div class="tarjeta centro calc-res" id="cap-res"></div>
+    <div id="cap-tienen"></div>
+    <h3>Letra de tolerancia</h3>
+    <div class="tarjeta peq tolerancias">${Object.entries(C.TOLERANCIAS_CAP).map(([l, t]) => `<span><b>${l}</b> ${t}</span>`).join('')}</div>
+    <p class="ayuda">Los electrolíticos (los cilindros) traen el valor escrito, ej: 100 µF 25 V. Tienen polaridad: la franja marca el negativo. Nunca los pongas en un voltaje mayor al que dicen.</p>`;
+  const calcular = () => {
+    const out = $('#cap-res', p), tien = $('#cap-tienen', p);
+    tien.innerHTML = '';
+    const desdeCodigo = S.cv.cap_ult !== 'cap_val';
+    const texto = (desdeCodigo ? S.cv.cap_cod : S.cv.cap_val) || '';
+    if (!texto.trim()) { out.innerHTML = '<p class="suave" style="margin:0">Escribe el código o el valor.</p>'; return; }
+    const cod = desdeCodigo ? C.capDeCodigo(texto) : null;
+    const pf = desdeCodigo ? cod?.pf : C.capDeTexto(texto);
+    if (!(pf > 0)) { out.innerHTML = `<p class="error" style="margin:0">${desdeCodigo ? 'No entendí ese código. Ej: 104, 222, 473J, 4R7.' : 'No entendí ese valor. Ej: 100n, 0,1u, 4n7, 22p.'}</p>`; return; }
+    const codigo = C.codigoDeCap(pf);
+    const otras = pf >= 1e6 ? [] : pf >= 1e3
+      ? [`${(pf / 1e6).toLocaleString('es-CO', { maximumSignificantDigits: 3 })} µF`, `${pf.toLocaleString('es-CO', { maximumSignificantDigits: 6 })} pF`]
+      : pf >= 100 ? [`${(pf / 1e3).toLocaleString('es-CO', { maximumSignificantDigits: 3 })} nF`] : [];
+    out.innerHTML = `<div class="valor-res">${C.formatoCap(pf)}</div>
+      ${otras.length ? `<div class="peq suave">= ${otras.join(' = ')}</div>` : ''}
+      <div class="peq">Código: <b>${codigo}</b>${cod?.tol ? ` · letra ${cod.tol}: ${C.TOLERANCIAS_CAP[cod.tol]}` : ''}</div>
+      ${pf >= 1e6 ? '<div class="peq suave">De 1 µF para arriba casi siempre es electrolítico (con polaridad).</div>' : ''}`;
+    const tienen = S.components.filter(c => c.category === 'Capacitores' && Math.abs((C.capDeNombre(c.name) || -1) - pf) < pf * 1e-3);
+    tien.innerHTML = `<h3>¿Lo tienen?</h3>${tienen.length ? `<div class="lista">${tienen.map(tarjetaComp).join('')}</div>`
+      : `<p class="suave">No hay capacitores de ${C.formatoCap(pf)} registrados${S.components.some(c => c.category === 'Capacitores') ? ' (se buscan por el código o el valor en el nombre, ej: «Capacitor 104» o «100nF»)' : ''}.</p>
+        <button class="btn chico" data-action="agregar-compra" data-nombre="Capacitor ${codigo} (${C.formatoCap(pf)})">${ico('carrito')} Anotar en la lista de compras</button>`}`;
+  };
+  p.oninput = e => { if (!e.target.id) return; S.cv[e.target.id] = e.target.value; S.cv.cap_ult = e.target.id; calcular(); };
+  calcular();
+}
+
+function calcBateria(p) {
+  p.innerHTML = `
+    <p class="ayuda" style="margin-top:0">¿Cuánto dura una batería? Se cuenta solo el 80 % de lo que dice, que es lo que rinde de verdad.</p>
+    <label>Batería</label>
+    ${cChips('bat_mah', C.BATERIAS, b => `${b.n} · ${b.mah.toLocaleString('es-CO')}`, b => b.mah)}
+    <label>Lo que consume <span class="suave">(aproximado)</span></label>
+    ${cChips('bat_ma', C.CONSUMOS, x => `${x.n} · ${x.ma} mA`, x => x.ma)}
+    <div class="dos">
+      ${cIn('bat_mah', 'Capacidad (mAh)', 'Ej: 2000')}
+      ${cIn('bat_ma', 'Consumo (mA)', 'Ej: 120')}
+    </div>
+    ${cIn('bat_carga', 'Corriente del cargador (mA) <span class="suave">(opcional)</span>', 'Ej: 1000')}
+    <div class="tarjeta centro calc-res" id="bat-res"></div>
+    <p class="ayuda">Si hay varias cosas conectadas, suma lo que consume cada una. Los motores y servos consumen mucho más al arrancar.</p>`;
+  const calcular = () => {
+    const out = $('#bat-res', p);
+    const mah = C.num(S.cv.bat_mah), ma = C.num(S.cv.bat_ma), carga = C.num(S.cv.bat_carga);
+    if (!(mah > 0) || !(ma > 0)) { out.innerHTML = '<p class="suave" style="margin:0">Escribe la capacidad y el consumo.</p>'; return; }
+    const h = mah * 0.8 / ma;
+    out.innerHTML = `<div class="peq suave">Dura más o menos</div><div class="valor-res">${C.duracionTexto(h)}</div>
+      ${carga > 0 ? `<div class="peq">Cargarla toma unas ${C.duracionTexto(mah / carga * 1.2)}.</div>` : ''}`;
+  };
+  p.oninput = e => { if (e.target.id) S.cv[e.target.id] = e.target.value; calcular(); };
+  calcular();
+}
+
+// ------------------------------------------------------------ apartados
+function tarjetaApartado(r) {
+  const c = compById(r.component_id);
+  const p = S.projects.find(x => x.id === r.project_id);
+  return `<div class="tarjeta prestamo-card apartado">
+    <div class="fila entre envolver"><span class="quien">${r.quantity} × ${c ? `<a href="#comp/${c.id}">${esc(r.component_name)}</a>` : esc(r.component_name)}</span>${c ? `<span class="caja-pill ${c.box ? '' : 'sin'}">${nombreCaja(c.box)}</span>` : ''}</div>
+    ${p ? `<div class="peq">${ico('ia')} Para <a href="#proyecto/${p.id}">${esc(p.title)}</a></div>` : ''}
+    ${r.reason ? `<div class="peq">${ico('nota')} ${esc(r.reason)}</div>` : ''}
+    <div class="peq suave">Lo apartó ${esc(r.reserved_by || '—')} ${hace(r.created_at)}</div>
+    <div class="botones" style="margin-top:4px">
+      <button class="btn chico prim" data-action="apartado-usado" data-id="${r.id}">${ico('check')} Ya lo usé</button>
+      <button class="btn chico" data-action="apartado-soltar" data-id="${r.id}">Soltar</button></div>
+  </div>`;
+}
+
+function formApartar(c) {
+  const disp = disponibles(c);
+  const raiz = abrirHoja(`
+    <h2>Apartar: ${esc(c.name)}</h2>
+    <p class="suave" style="margin-top:-6px">Se quedan en la ${nombreCaja(c.box).toLowerCase()}, pero nadie más los puede prestar ni sacar. Hay ${disp} libre${disp === 1 ? '' : 's'}.</p>
+    <form id="f-ap">
+      <label for="ap-n">¿Cuántos?</label>
+      <input id="ap-n" class="campo" type="number" inputmode="numeric" min="1" max="${disp}" value="1" required>
+      ${S.projects.length ? `<label for="ap-p">¿Para qué proyecto? <span class="suave">(opcional)</span></label>
+        <select id="ap-p" class="campo"><option value="">Ninguno</option>${S.projects.map(p => `<option value="${p.id}">${esc(p.title)}</option>`).join('')}</select>` : ''}
+      <label for="ap-para">¿Para qué? <span class="suave">(opcional)</span></label>
+      <input id="ap-para" class="campo" maxlength="200" placeholder="Ej: la práctica del jueves, el robot de Mabel">
+      <p class="error" id="ap-error"></p>
+      <div class="botones"><button type="button" class="btn" data-action="cerrar">Cancelar</button><button class="btn prim">${ico('nota')} Apartar</button></div>
+    </form>`);
+  $('#f-ap', raiz).onsubmit = async e => {
+    e.preventDefault();
+    const n = parseInt($('#ap-n', raiz).value, 10);
+    const libres = disponibles(compById(c.id) || c);
+    if (!(n > 0)) return;
+    if (n > libres) { $('#ap-error', raiz).textContent = `Solo hay ${libres} libre${libres === 1 ? '' : 's'}.`; return; }
+    try {
+      await apartar(c, n, $('#ap-p', raiz)?.value || null, $('#ap-para', raiz).value.trim());
+      cerrarHoja();
+      toast('Apartado: sigue en la caja, pero ya no está libre.');
+    } catch (ex) { $('#ap-error', raiz).textContent = ex.message; }
+  };
+}
+
+async function apartar(c, n, projectId, reason, avisar = true) {
+  const p = S.projects.find(x => x.id === projectId);
+  const fila = await store.insert('reservations', { id: uuid(), component_id: c.id, component_name: c.name, quantity: n, project_id: projectId || null, reason: reason || '', reserved_by: S.me.name });
+  if (!S.reservations.some(r => r.id === fila.id)) S.reservations = [fila, ...S.reservations];
+  if (avisar) await registrar('apartado', c, `apartó ${n} × ${c.name}${p ? ` para «${p.title}»` : ''}${reason ? ` — ${reason}` : ''} (sigue en la caja ${c.box ?? '—'})`);
+}
+
+async function soltarApartado(r, kind) {
+  const c = compById(r.component_id);
+  if (kind === 'usado') {
+    const q = Math.max(0, (c?.quantity ?? 0) - r.quantity);
+    const ok = await preguntar('¿Ya lo usaron?', `${r.quantity} × <b>${esc(r.component_name)}</b> salen del inventario${c ? `: quedan ${q} en total` : ''}.<br><br>Si no lo usaron y sigue en la caja, mejor toca «Soltar».`,
+      [{ valor: true, texto: 'Sí, ya lo usamos', clase: 'prim' }]);
+    if (!ok) return;
+    await intentar(async () => {
+      await store.update('reservations', r.id, { released_at: ahora(), release_kind: 'usado' });
+      if (c) {
+        const actual = compById(c.id) || c;
+        const nq = Math.max(0, actual.quantity - r.quantity);
+        await store.update('components', c.id, { quantity: nq, updated_by: S.me.name, updated_at: ahora() });
+        await registrar('saco', c, `usó ${r.quantity} × ${c.name} que estaban apartados (quedan ${nq})${nq === 0 ? ' · ¡SE ACABÓ!' : ''}`);
+      }
+      toast('Listo, descontado del inventario');
+    });
+    return;
+  }
+  const ok = await preguntar('¿Soltar lo apartado?', `${r.quantity} × <b>${esc(r.component_name)}</b> vuelven a estar libres para todos. No cambia nada en la caja.`,
+    [{ valor: true, texto: 'Sí, soltar', clase: 'prim' }]);
+  if (!ok) return;
+  await intentar(async () => {
+    await store.update('reservations', r.id, { released_at: ahora(), release_kind: 'soltado' });
+    await registrar('apartado', { id: r.component_id, name: r.component_name }, `soltó ${r.quantity} × ${r.component_name} que estaban apartados: ya están libres`);
+    toast('Listo, ya están libres');
+  });
+}
+
+// En un proyecto: apartar todo lo que ya tienen (lo que alcance) o soltarlo.
+function planApartar(p) {
+  const plan = new Map();
+  for (const t of estadoProyecto(p).partes) {
+    if (!t.c) continue;
+    const libres = disponibles(t.c) - (plan.get(t.c.id) || 0);
+    const n = Math.min(t.cantidad - apartadoPara(p.id, t.c.id) - (plan.get(t.c.id) || 0), libres);
+    if (n > 0) plan.set(t.c.id, (plan.get(t.c.id) || 0) + n);
+  }
+  return plan;
+}
+
+function botonesApartarProyecto(p) {
+  const plan = planApartar(p);
+  const ya = S.reservations.filter(r => r.project_id === p.id && !r.released_at);
+  if (!plan.size && !ya.length) return '';
+  return `<div class="botones" style="margin:0 0 10px">
+    ${plan.size ? `<button class="btn chico" data-action="apartar-proyecto" data-id="${p.id}">${ico('nota')} Apartar lo que hay (${plan.size})</button>` : ''}
+    ${ya.length ? `<button class="btn chico" data-action="soltar-proyecto" data-id="${p.id}">Soltar lo apartado (${ya.length})</button>` : ''}</div>`;
+}
+
+async function apartarProyecto(p) {
+  const plan = planApartar(p);
+  if (!plan.size) { toast('No hay nada libre para apartar.'); return; }
+  const lista = [...plan].map(([id, n]) => `${n} × ${esc(compById(id).name)} <span class="suave">(${nombreCaja(compById(id).box).toLowerCase()})</span>`).join('<br>');
+  const ok = await preguntar('¿Apartar para este proyecto?', `Se quedan en sus cajas, pero nadie más los podrá prestar ni sacar:<br><br>${lista}`, [{ valor: true, texto: 'Sí, apartar', clase: 'prim' }]);
+  if (!ok) return;
+  await intentar(async () => {
+    for (const [id, n] of plan) await apartar(compById(id), n, p.id, '', false);
+    await registrar('apartado', null, `apartó ${plan.size} componente${plan.size === 1 ? '' : 's'} para el proyecto «${p.title}»`);
+    toast('Apartado para el proyecto');
+    render();
+  });
+}
+
+async function soltarProyecto(p) {
+  const ya = S.reservations.filter(r => r.project_id === p.id && !r.released_at);
+  const ok = await preguntar('¿Soltar lo apartado?', `${ya.map(r => `${r.quantity} × ${esc(r.component_name)}`).join('<br>')}<br><br>Vuelven a estar libres para todos. No cambia nada en las cajas.`,
+    [{ valor: true, texto: 'Sí, soltar todo', clase: 'prim' }]);
+  if (!ok) return;
+  await intentar(async () => {
+    for (const r of ya) await store.update('reservations', r.id, { released_at: ahora(), release_kind: 'soltado' });
+    await registrar('apartado', null, `soltó lo que estaba apartado para el proyecto «${p.title}»`);
+    toast('Listo, ya están libres');
+  });
+}
+
+// ------------------------------------------------------------ vista: revisar una caja
+// Se cuenta uno por uno lo que hay en la caja; al final se guardan solo las diferencias.
+function empezarRevision(n) {
+  const ids = S.components.filter(c => c.box === n).sort((a, z) => a.name.localeCompare(z.name, 'es', { numeric: true })).map(c => c.id);
+  S.revision = { n, ids, i: 0, conteo: {} };
+}
+
+function vistaRevisar(v, arg) {
+  const n = +arg;
+  if (!cajaPorNum(n)) { v.innerHTML = `<a class="volver" href="#cajas">${ico('atras')} Todas las cajas</a><p class="suave">Esta caja no existe.</p>`; return; }
+  if (S.revision?.n !== n) empezarRevision(n);
+  const R_ = S.revision;
+  R_.ids = R_.ids.filter(id => compById(id));
+  const total = R_.ids.length;
+  const volver = `<a class="volver" href="#caja/${n}">${ico('atras')} Caja ${n}</a>`;
+  if (!total) { v.innerHTML = `${volver}<p class="suave">Esta caja está vacía.</p>`; return; }
+  const barra = `<div class="progreso"><span style="width:${(Math.min(R_.i, total) / total * 100).toFixed(1)}%"></span></div>`;
+  if (R_.i >= total) { v.innerHTML = `${volver}<h2>Revisión de la caja ${n}</h2>${barra}${resumenRevision()}`; return; }
+  const c = compById(R_.ids[R_.i]);
+  const esperado = enCaja(c), pres = prestadas(c.id), apart = apartadas(c.id);
+  const ya = R_.conteo[c.id];
+  v.innerHTML = `${volver}
+    <div class="fila entre"><h2>Revisando la caja ${n}</h2><span class="qty">${R_.i + 1} de ${total}</span></div>
+    ${barra}
+    <div class="tarjeta revisar">
+      ${c.photo_url ? `<img class="foto-rev" src="${esc(c.photo_url)}" alt="" data-action="ver-foto" data-id="${c.id}">` : `<span class="thumb grande-rev"><span class="sigla">${SIGLA_CAT[c.category] || '··'}</span></span>`}
+      <div class="nombre-rev">${esc(c.name)}</div>
+      <div class="peq suave">${esc(c.category)}${c.notes ? ` · ${esc(c.notes)}` : ''}</div>
+      <div class="esperado">Deberían estar <b>${esperado}</b></div>
+      ${pres || apart ? `<div class="peq suave">${pres ? `(${pres} prestado${pres === 1 ? '' : 's'}: esos no cuentan)` : ''}${apart ? ` · incluye ${apart} apartado${apart === 1 ? '' : 's'}` : ''}</div>` : ''}
+      ${ya != null && ya !== 'saltado' ? `<div class="peq">Ya lo contaste: ${ya}</div>` : ''}
+      <div class="botones columna">
+        <button class="btn prim" data-action="rev-ok">${ico('check')} Sí, hay ${esperado}</button>
+        <button class="btn" data-action="rev-otra">Hay otra cantidad</button>
+        <div id="rev-otra" class="oculto"><div class="fila"><input id="rev-n" class="campo" type="number" inputmode="numeric" min="0" placeholder="¿Cuántos hay?"><button class="btn acento" data-action="rev-guardar-n">Listo</button></div></div>
+        <button class="btn peligro" data-action="rev-no">No está (hay 0)</button>
+      </div>
+      <div class="fila entre" style="margin-top:8px">
+        <button class="btn chico" data-action="rev-ant" ${R_.i ? '' : 'disabled'}>${ico('atras')} Anterior</button>
+        <button class="btn chico" data-action="rev-saltar">Saltar ${ico('sig')}</button>
+      </div>
+    </div>
+    <p class="ayuda">Cuenta lo que hay físicamente en la caja. Nada se cambia hasta que toques «Guardar» al final.</p>`;
+}
+
+function revisionCambios() {
+  const R_ = S.revision;
+  return R_.ids.map(id => compById(id)).filter(c => c && typeof R_.conteo[c.id] === 'number' && R_.conteo[c.id] !== enCaja(c))
+    .map(c => ({ c, antes: enCaja(c), ahora: R_.conteo[c.id] }));
+}
+
+function resumenRevision() {
+  const R_ = S.revision;
+  const cambios = revisionCambios();
+  const vals = R_.ids.map(id => R_.conteo[id]);
+  const bien = R_.ids.filter(id => typeof R_.conteo[id] === 'number' && !cambios.some(x => x.c.id === id)).length;
+  const saltados = vals.filter(x => x == null || x === 'saltado').length;
+  return `<div class="aviso ${cambios.length ? 'amarillo' : 'verde'}" style="margin-top:12px">${ico(cambios.length ? 'alerta' : 'check')}
+      <b>${cambios.length ? `${cambios.length} con otra cantidad` : 'Todo está como debía'}</b> · ${bien} bien${saltados ? ` · ${saltados} sin revisar` : ''}</div>
+    ${cambios.length ? `<h3>Lo que cambia</h3><div class="lista">${cambios.map(x => `<div class="tarjeta peq fila entre">
+      <span class="crece">${esc(x.c.name)}</span><span>${x.antes} → <b>${x.ahora}</b> <span class="${x.ahora < x.antes ? 'error' : 'ok-txt'}">(${x.ahora > x.antes ? '+' : ''}${x.ahora - x.antes})</span></span></div>`).join('')}</div>
+      ${cambios.some(x => x.ahora < apartadas(x.c.id)) ? `<p class="ayuda">${ico('alerta')} Hay menos de lo que estaba apartado: revisen los apartados en Préstamos.</p>` : ''}` : ''}
+    <div class="botones">
+      <button class="btn prim" data-action="rev-fin">${ico('check')} ${cambios.length ? 'Guardar cambios' : 'Marcar como revisada'}</button>
+      <button class="btn" data-action="rev-ant">${ico('atras')} Volver al último</button>
+      <a class="btn" href="#caja/${R_.n}">Salir sin guardar</a>
+    </div>
+    <p class="ayuda">Al guardar, la cantidad de cada uno queda en lo que contaste (más lo que está prestado). Lo que saltaste no se toca.</p>`;
+}
+
+function contar(valor) {
+  const R_ = S.revision;
+  R_.conteo[R_.ids[R_.i]] = valor;
+  R_.i++;
+  render();
+  window.scrollTo(0, 0);
+}
+
+async function terminarRevision() {
+  const R_ = S.revision;
+  const cambios = revisionCambios();
+  await intentar(async () => {
+    for (const x of cambios) {
+      const actual = compById(x.c.id);
+      if (!actual) continue;
+      await store.update('components', actual.id, { quantity: x.ahora + prestadas(actual.id), updated_by: S.me.name, updated_at: ahora() });
+    }
+    await store.update('boxes', R_.n, { reviewed_at: ahora(), reviewed_by: S.me.name });
+    const det = cambios.slice(0, 6).map(x => `${x.c.name}: ${x.antes} → ${x.ahora}`).join('; ');
+    await registrar('revision', null, cambios.length
+      ? `revisó la caja ${R_.n} y corrigió ${cambios.length}: ${det}${cambios.length > 6 ? '…' : ''}`
+      : `revisó la caja ${R_.n}: todo estaba bien`);
+    const n = R_.n;
+    S.revision = null;
+    toast(cambios.length ? 'Cantidades corregidas' : 'Caja marcada como revisada');
+    location.hash = `caja/${n}`;
+  });
+}
+
+// ------------------------------------------------------------ fichas técnicas en lote
+const paraFicha = () => S.components.filter(c => CATS_LOTE.includes(c.category));
+
+async function pintarLote() {
+  const el = $('#lote-fichas');
+  if (!el) return;
+  if (!S.fichasIds) {
+    try { S.fichasIds = new Set(await store.fichasHechas()); } catch (e) { el.innerHTML = `<p class="error" style="margin:0">${esc(e.message)}</p>`; return; }
+    if (!$('#lote-fichas')) return;
+  }
+  const todos = paraFicha();
+  const hechas = todos.filter(c => S.fichasIds.has(c.id)).length;
+  const faltan = todos.length - hechas;
+  const L = S.lote;
+  el.innerHTML = `<p style="margin-top:0"><b>${hechas} de ${todos.length}</b> componentes tienen ficha técnica (pines, voltajes y cuidados). Las resistencias y capacitores no la necesitan.</p>
+    <div class="progreso"><span style="width:${todos.length ? (hechas / todos.length * 100).toFixed(1) : 0}%"></span></div>
+    ${L?.corriendo ? `<p class="peq">Armando… van ${L.hechas} de ${L.total}${L.fallas ? ` (${L.fallas} no se pudieron)` : ''}. Puedes cerrar esto: sigue mientras la app esté abierta.</p>
+      <button class="btn ancho" data-action="lote-parar">Parar</button>`
+      : `${L?.mensaje ? `<p class="peq ${L.error ? 'error' : ''}">${esc(L.mensaje)}</p>` : ''}
+      ${faltan ? `<button class="btn acento ancho" data-action="lote-fichas">${ico('ia')} Armar las que faltan (${faltan})</button>
+        <p class="ayuda" style="margin-bottom:0">La IA arma una por una (unos segundos cada una). Si se llega al límite gratis de Gemini, para sola y se sigue otro día.</p>` : `<p class="peq" style="margin-bottom:0">${ico('check')} Ya están todas.</p>`}`}`;
+}
+
+async function loteFichas() {
+  if (S.lote?.corriendo) return;
+  if (!S.fichasIds) S.fichasIds = new Set(await store.fichasHechas());
+  const cola = paraFicha().filter(c => !S.fichasIds.has(c.id)).map(c => c.id);
+  S.lote = { corriendo: true, parar: false, total: cola.length, hechas: 0, fallas: 0 };
+  pintarLote();
+  for (const id of cola) {
+    if (S.lote.parar) break;
+    if (!compById(id)) continue;
+    try {
+      const f = await store.generarFicha(id);
+      S.fichas[id] = f; S.fichasIds.add(id);
+      S.lote.hechas++;
+    } catch (e) {
+      if (/límite|saturado|clave|sesión|miembros/i.test(e.message)) { S.lote.error = true; S.lote.mensaje = e.message; break; }
+      S.lote.fallas++;
+    }
+    pintarLote();
+  }
+  const L = S.lote;
+  L.corriendo = false;
+  if (!L.mensaje) L.mensaje = `${L.parar ? 'Se paró' : 'Terminó'}: ${L.hechas} ficha${L.hechas === 1 ? '' : 's'} nueva${L.hechas === 1 ? '' : 's'}${L.fallas ? `, ${L.fallas} no se pudieron` : ''}.`;
+  if (L.hechas) await registrar('ficha', null, `armó con la IA ${L.hechas} ficha${L.hechas === 1 ? '' : 's'} técnica${L.hechas === 1 ? '' : 's'}`).catch(() => {});
+  toast(L.mensaje, L.error ? 'error' : '');
+  pintarLote();
+}
+
 // ------------------------------------------------------------ vista: préstamos
 function tarjetaPrestamo(l) {
-  const vencido = !l.returned_at && l.due_at && l.due_at < ahora().slice(0, 10);
+  const vencido = !l.returned_at && l.due_at && l.due_at < hoy();
   const c = compById(l.component_id);
   return `<div class="tarjeta prestamo-card ${vencido ? 'vencido' : ''}">
     <div class="fila entre envolver">
@@ -951,7 +1605,8 @@ function tarjetaPrestamo(l) {
     ${l.due_at && !l.returned_at ? `<div class="peq ${vencido ? 'error' : ''}" style="margin:0">${vencido ? ico('alerta') + ' Debía devolverlo' : 'Devuelve'} el ${fecha(l.due_at + 'T12:00:00')}</div>` : ''}
     ${l.notes ? `<div class="peq">${ico('nota')} ${esc(l.notes)}</div>` : ''}
     ${l.returned_at ? `<div class="peq"><span class="etq ok">Devuelto ${fecha(l.returned_at)}</span></div>`
-      : `<button class="btn chico prim" data-action="devolver" data-id="${l.id}">${ico('devolver')} Ya lo devolvió</button>`}
+      : `<div class="botones" style="margin-top:4px"><button class="btn chico prim" data-action="devolver" data-id="${l.id}">${ico('devolver')} Ya lo devolvió</button>
+        ${l.borrower_name !== S.me.name ? `<button class="btn chico ${vencido ? 'peligro' : ''}" data-action="recordar" data-id="${l.id}">${ico('campana')} Recordarle</button>` : ''}</div>`}
   </div>`;
 }
 
@@ -961,9 +1616,12 @@ function vistaPrestamos(v) {
   const pend = solicitudesPendientes();
   const hayEnlace = S.loan_requests.length || S.public_links.length;
   if (S.loanTab === 'solicitudes' && !hayEnlace) S.loanTab = 'activos';
+  const aparts = S.reservations.filter(r => !r.released_at);
   const seg = (tab, texto) => `<button class="${S.loanTab === tab ? 'activo' : ''}" data-action="loan-tab" data-tab="${tab}">${texto}</button>`;
   let cuerpo;
-  if (S.loanTab === 'solicitudes') {
+  if (S.loanTab === 'apartados') {
+    cuerpo = aparts.map(tarjetaApartado).join('') || `<div class="tarjeta vacio"><div class="grande">${ico('nota')}</div><p class="suave">No hay nada apartado. Se aparta desde un componente o desde un proyecto, para que nadie más lo saque.</p></div>`;
+  } else if (S.loanTab === 'solicitudes') {
     const atendidas = S.loan_requests.filter(r => r.status !== 'pendiente').slice(0, 20);
     cuerpo = `${pend.map(tarjetaSolicitud).join('') || `<div class="tarjeta vacio"><div class="grande">${ico('enlace')}</div><p class="suave">No hay solicitudes esperando. Las personas de afuera piden con el enlace que se crea en tu perfil (arriba a la derecha).</p></div>`}
       ${atendidas.length ? `<h3>Ya respondidas</h3>${atendidas.map(tarjetaSolicitud).join('')}` : ''}`;
@@ -977,6 +1635,7 @@ function vistaPrestamos(v) {
     ${pend.length && S.loanTab !== 'solicitudes' ? `<button class="aviso azul ancho-total" data-action="loan-tab" data-tab="solicitudes">${ico('enlace')} <span class="crece"><b>${pend.length === 1 ? '1 persona pide' : `${pend.length} solicitudes piden`} algo prestado.</b> Toca para responder.</span>${ico('sig')}</button>` : ''}
     <div class="segmento">
       ${seg('activos', `Prestados (${activos.length})`)}
+      ${aparts.length || S.loanTab === 'apartados' ? seg('apartados', `Apartados (${aparts.length})`) : ''}
       ${hayEnlace ? seg('solicitudes', `Solicitudes${pend.length ? ` (${pend.length})` : ''}`) : ''}
       ${seg('devueltos', `Historial (${devueltos.length})`)}
     </div>
@@ -1230,6 +1889,8 @@ async function crear(datos, key, foto) {
     created_by: S.me.name, updated_by: S.me.name, created_at: ahora(), updated_at: ahora(),
   });
   await registrar('nuevo', c, `agregó ${c.quantity} × ${c.name} en la caja ${c.box}`);
+  // La ficha técnica se arma sola, sin esperar.
+  if (CATS_LOTE.includes(c.category)) store.generarFicha(c.id).then(f => { S.fichas[c.id] = f; S.fichasIds?.add(c.id); }).catch(() => {});
   toast(`Guardado en la caja ${c.box}`);
 }
 
@@ -1263,6 +1924,7 @@ async function guardarEdicion(c, datos, key) {
   const choque = S.components.find(x => x.key === key && x.id !== c.id);
   if (choque) throw new Error(`Ya existe "${choque.name}" en ${nombreCaja(choque.box)}. Usa ese en vez de crear un nombre repetido.`);
   if (datos.quantity < prestadas(c.id)) throw new Error(`Hay ${prestadas(c.id)} prestados: la cantidad total no puede ser menor.`);
+  if (datos.quantity < prestadas(c.id) + apartadas(c.id)) throw new Error(`Hay ${apartadas(c.id)} apartados${prestadas(c.id) ? ` y ${prestadas(c.id)} prestados` : ''}: primero suelta lo apartado o pon una cantidad mayor.`);
   await asegurarCaja(datos.box);
   const cambios = [];
   if (datos.name !== c.name) cambios.push(`renombró "${c.name}" a "${datos.name}"`);
@@ -1285,7 +1947,7 @@ function formAjustar(c, modo) {
   const disp = disponibles(c);
   const raiz = abrirHoja(`
     <h2>${saco ? 'Saqué / gasté' : 'Agregué más'}: ${esc(c.name)}</h2>
-    <p class="suave">Hay ${c.quantity} en total${disp !== c.quantity ? `, ${disp} en la caja` : ''}.</p>
+    <p class="suave">Hay ${c.quantity} en total${disp !== c.quantity ? `, ${disp} libres en la caja` : ''}.${apartadas(c.id) && saco ? ` Lo apartado se descuenta con «Ya lo usé» en el apartado.` : ''}</p>
     <form id="f-aj">
       <label for="aj-n">¿Cuántos?</label>
       <input id="aj-n" class="campo" type="number" inputmode="numeric" min="1" ${saco ? `max="${disp}"` : ''} value="1" required>
@@ -1300,7 +1962,7 @@ function formAjustar(c, modo) {
     const n = parseInt($('#aj-n', raiz).value, 10);
     const motivo = $('#aj-motivo', raiz).value.trim();
     if (!(n > 0)) return;
-    if (saco && n > disp) { $('#aj-error', raiz).textContent = `Solo hay ${disp} en la caja.`; return; }
+    if (saco && n > disp) { $('#aj-error', raiz).textContent = `Solo hay ${disp} libres en la caja.`; return; }
     try {
       const actual = compById(c.id) || c;
       const q = saco ? actual.quantity - n : actual.quantity + n;
@@ -1494,6 +2156,9 @@ function hojaAjustes() {
     <h3>Enlace para personas de afuera</h3>
     ${seccionEnlace()}
 
+    <h3>Fichas técnicas</h3>
+    <div class="tarjeta peq" id="lote-fichas"><p class="suave" style="margin:0">Contando…</p></div>
+
     <h3>Datos</h3>
     <div class="botones" style="margin-top:0">
       <button class="btn" data-action="exportar">${ico('descargar')} Descargar inventario (Excel/CSV)</button>
@@ -1504,6 +2169,7 @@ function hojaAjustes() {
       <button class="btn peligro" data-action="salir">Cerrar sesión</button>
       <button class="btn prim" data-action="cerrar">Listo</button>
     </div>`);
+  pintarLote();
 }
 
 // ------------------------------------------------------------ enlace público
@@ -1611,10 +2277,36 @@ const acciones = {
   },
   'compartir-lista': () => compartirTexto(['Lista de compras:', ...porComprar().map(x => `- ${x.quantity} × ${x.name}${x.notes ? ` (${x.notes})` : ''}`)].join('\n')),
   'calc-nb': el => calcCambiarBandas(+el.dataset.nb),
+  'calc-tab': el => { S.calcTab = el.dataset.t; render(); },
+  'calc-set': el => { S.cv[el.dataset.k] = el.dataset.v; render(); },
+  'calc-limpiar': el => { for (const k of Object.keys(S.cv)) if (k.startsWith(el.dataset.pre)) delete S.cv[k]; render(); },
+  'precio-compra': el => marcarComprado(S.shopping.find(x => x.id === el.dataset.id), true),
+  'compartir-gastos': () => compartirTexto(textoGastos()),
+  recordar: el => recordar(S.loans.find(x => x.id === el.dataset.id)),
+  apartar: el => formApartar(compById(el.dataset.id)),
+  'apartado-usado': el => soltarApartado(S.reservations.find(x => x.id === el.dataset.id), 'usado'),
+  'apartado-soltar': el => soltarApartado(S.reservations.find(x => x.id === el.dataset.id), 'soltado'),
+  'apartar-proyecto': el => apartarProyecto(S.projects.find(p => p.id === el.dataset.id)),
+  'soltar-proyecto': el => soltarProyecto(S.projects.find(p => p.id === el.dataset.id)),
+  'revisar-caja': el => { empezarRevision(+el.dataset.n); location.hash = `revisar/${el.dataset.n}`; },
+  'rev-ok': () => contar(enCaja(compById(S.revision.ids[S.revision.i]))),
+  'rev-no': () => contar(0),
+  'rev-saltar': () => contar('saltado'),
+  'rev-otra': () => { $('#rev-otra').classList.remove('oculto'); $('#rev-n').focus(); },
+  'rev-guardar-n': () => {
+    const n = parseInt($('#rev-n').value, 10);
+    if (!(n >= 0)) { toast('Escribe cuántos hay (0 o más).', 'error'); return; }
+    contar(n);
+  },
+  'rev-ant': () => { S.revision.i = Math.max(0, S.revision.i - 1); render(); },
+  'rev-fin': () => terminarRevision(),
+  'lote-fichas': () => loteFichas().catch(e => { toast(e.message, 'error'); if (S.lote) S.lote.corriendo = false; pintarLote(); }),
+  'lote-parar': () => { if (S.lote) S.lote.parar = true; toast('Se para después de la que está armando.'); },
   'calc-color': el => { S.calc.sel[+el.dataset.b] = +el.dataset.c; pintarCalc(); },
   'calc-desde': el => {
     const nb = +el.dataset.nb, b = R.bandasDeValor(+el.dataset.ohm, nb);
     if (b) S.calc = { nb, sel: b.sel };
+    S.calcTab = 'res';
     location.hash = 'calculadora';
   },
   'generar-ficha': el => generarFicha(el.dataset.id),
@@ -1654,8 +2346,10 @@ const acciones = {
     hojaAjustes();
   },
   'borrar-proyecto': async el => {
-    const r = await preguntar('¿Eliminar este proyecto?', 'Se borra la revisión de la IA. Los componentes no se tocan.', [{ valor: true, texto: 'Sí, eliminar', clase: 'peligro' }]);
+    const r = await preguntar('¿Eliminar este proyecto?', 'Se borra la revisión de la IA. Los componentes no se tocan (lo que estaba apartado para él queda libre).', [{ valor: true, texto: 'Sí, eliminar', clase: 'peligro' }]);
     if (!r) return;
+    for (const a of S.reservations.filter(x => x.project_id === el.dataset.id && !x.released_at))
+      await store.update('reservations', a.id, { released_at: ahora(), release_kind: 'soltado' }).catch(() => {});
     await intentar(() => store.remove('projects', el.dataset.id));
     S.projects = S.projects.filter(p => p.id !== el.dataset.id);
     location.hash = 'proyectos';
@@ -1725,6 +2419,10 @@ document.addEventListener('click', e => {
     acciones[a.dataset.action](a);
   }
 });
-document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#sheet').classList.contains('oculto')) cerrarHoja(); });
+document.addEventListener('change', e => {
+  if (e.target.dataset?.cambio === 'gastos-mes') { S.gastosMes = e.target.value; render(); }
+});
+document.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && e.target.id === 'rev-n') { e.preventDefault(); acciones['rev-guardar-n'](); return; } if (e.key === 'Escape' && !$('#sheet').classList.contains('oculto')) cerrarHoja(); });
 
 boot();

@@ -92,8 +92,10 @@ export function ohmDeTexto(s) {
 // Valor escrito en el nombre de una ficha: "Resistencia 1/2 W 1,2 kΩ" → 1200.
 export function ohmDeNombre(nombre) {
   const m = String(nombre || '').match(/(\d+(?:[.,]\d+)?)\s*([kKMG])?\s*Ω/);
-  if (!m) return null;
-  return redondear(parseFloat(m[1].replace(',', '.')) * ({ k: 1e3, K: 1e3, M: 1e6, G: 1e9 }[m[2]] || 1));
+  if (m) return redondear(parseFloat(m[1].replace(',', '.')) * ({ k: 1e3, K: 1e3, M: 1e6, G: 1e9 }[m[2]] || 1));
+  // Sin «Ω»: "Resistencia 10k", "Resistencia 4k7", "Resistencia 220 ohm".
+  const t = String(nombre || '').match(/(?:^|\s)(\d+(?:[.,]\d+)?[kKMR]?\d*)(?:\s*ohm(?:io)?s?)?(?=\s|$)/i);
+  return t ? ohmDeTexto(t[1]) : null;
 }
 
 // Dibujo de la resistencia con sus bandas (SVG).
