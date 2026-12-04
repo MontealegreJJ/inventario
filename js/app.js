@@ -716,7 +716,7 @@ function formComponente(c = null, preset = {}) {
         </div>
         <div>
           <label for="f-cat">Categoría</label>
-          <select id="f-cat" class="campo">${CATEGORIAS.map(x => `<option ${x === (c?.category ?? preset.categoria) ? 'selected' : ''}>${x}</option>`).join('')}
+          <select id="f-cat" class="campo">${(c?.category ?? preset.categoria) ? '' : '<option value="" selected disabled>Elige una…</option>'}${CATEGORIAS.map(x => `<option ${x === (c?.category ?? preset.categoria) ? 'selected' : ''}>${x}</option>`).join('')}
             ${c && !CATEGORIAS.includes(c.category) ? `<option selected>${esc(c.category)}</option>` : ''}</select>
         </div>
       </div>
@@ -785,6 +785,7 @@ function formComponente(c = null, preset = {}) {
     const key = normalizeKey(datos.name);
     if (!key) { err.textContent = 'Escribe el nombre del componente.'; return; }
     if (!datos.box) { err.textContent = 'Indica el número de la caja donde lo vas a guardar.'; return; }
+    if (!datos.category && !destino) { err.textContent = 'Elige la categoría (si no encaja en ninguna, elige «Otros»).'; $('#f-cat', raiz).focus(); return; }
     const boton = $('#f-guardar', raiz);
     boton.disabled = true;
     try {
