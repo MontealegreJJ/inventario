@@ -2,6 +2,7 @@ import { store, DEMO_MIEMBROS } from './store.js';
 import { CONFIG } from './config.js';
 import { normalizeKey, parecidos, coincideBusqueda } from './normalize.js';
 import { ico } from './icons.js';
+import * as R from './resistencias.js';
 
 const CATEGORIAS = [
   'Resistencias', 'Capacitores', 'Diodos y LEDs', 'Transistores', 'Circuitos integrados',
@@ -20,12 +21,18 @@ const SIGLA_CAT = {
 const ICONO_NOV = {
   nuevo: 'nuevo', sumo: 'mas', saco: 'menos', edito: 'editar', elimino: 'basura', prestamo: 'prestamo',
   devolucion: 'devolver', observacion: 'mensaje', caja: 'caja', foto: 'camara',
+  compra: 'carrito', solicitud: 'prestamo', enlace: 'enlace',
 };
+// Categorías que tienen hoja de datos (datasheet): a esas se les puede armar la ficha técnica.
+const CATS_FICHA = ['Circuitos integrados', 'Transistores', 'Diodos y LEDs', 'Microcontroladores', 'Sensores', 'Módulos',
+  'Interruptores y relés', 'Sonido', 'Motores y actuadores', 'Fuentes y baterías', 'Capacitores', 'Resistencias', 'Neumática'];
 
 const S = {
   me: null, members: [], components: [], boxes: [], loans: [], activity: [], observations: [], projects: [],
+  shopping: [], loan_requests: [], public_links: [], fichas: {}, generandoFicha: new Set(),
   analizando: null,
   q: '', cat: '', loanTab: 'activos', installEvt: null,
+  calc: { nb: 4, sel: [1, 0, 2, 10] }, fichaRevisada: new Set(),
 };
 
 // ------------------------------------------------------------ utilidades
@@ -206,8 +213,15 @@ async function cargarTodo() {
   const [members, components, boxes, loans, activity, observations] = await Promise.all(
     [store.members(), ...['components', 'boxes', 'loans', 'activity', 'observations'].map(t => store.list(t))]);
   Object.assign(S, { members, components, boxes, loans, activity, observations });
-  S.projects = await store.list('projects').catch(() => []);
+  const [projects, shopping, loan_requests, public_links] = await Promise.all(
+    ['projects', 'shopping', 'loan_requests', 'public_links'].map(t => store.list(t).catch(() => [])));
+  Object.assign(S, { projects, shopping, loan_requests, public_links });
 }
+
+// ¿Hay que comprar más? Agotado sin mínimo, o menos del mínimo que pusieron.
+const bajoMinimo = c => (c.min_quantity == null ? c.quantity === 0 : c.quantity < c.min_quantity);
+const porComprar = () => S.shopping.filter(s => !s.bought_at);
+const solicitudesPendientes = () => S.loan_requests.filter(r => r.status === 'pendiente');
 
 async function entrar() {
   document.body.classList.remove('sin-sesion');
@@ -275,7 +289,7 @@ function cambioRemoto(table, p) {
     try {
       for (const t of tablas) S[t] = await store.list(t);
     } catch (e) { console.error(e); }
-    if (document.activeElement?.matches('#p-idea, #p-idea2')) { pintarBadge(); return; }
+    if (document.activeElement?.matches('#p-idea, #p-idea2, #calc-valor')) { pintarBadge(); return; }
     if (!$('#sheet').classList.contains('oculto') && tablas.every(t => t === 'activity')) { pintarBadge(); return; }
     render();
   }, 150);
@@ -301,12 +315,13 @@ function ruta() {
 function render() {
   if (!S.me) return;
   const { vista, arg } = ruta();
-  const tab = { comp: 'inventario', caja: 'cajas', proyecto: 'proyectos' }[vista] || vista;
+  const tab = { comp: 'inventario', caja: 'cajas', proyecto: 'proyectos', compras: 'inventario', calculadora: 'inventario' }[vista] || vista;
   $('.btn-ia').classList.toggle('activo', tab === 'proyectos');
   document.querySelectorAll('.tabs a').forEach(a => a.classList.toggle('activo', a.dataset.tab === tab));
   document.documentElement.style.setProperty('--barra-alto', $('.barra').offsetHeight + 'px');
   const v = $('#vista');
-  const vistas = { inventario: vistaInventario, comp: vistaComponente, cajas: vistaCajas, caja: vistaCaja, prestamos: vistaPrestamos, novedades: vistaNovedades, proyectos: vistaProyectos, proyecto: vistaProyecto };
+  const vistas = { inventario: vistaInventario, comp: vistaComponente, cajas: vistaCajas, caja: vistaCaja, prestamos: vistaPrestamos, novedades: vistaNovedades, proyectos: vistaProyectos, proyecto: vistaProyecto,
+    compras: vistaCompras, calculadora: vistaCalculadora };
   (vistas[vista] || vistaInventario)(v, arg);
   if (store.mode === 'nube') $('#modo').textContent = `${S.components.length} componentes`;
   pintarBadge();
@@ -320,6 +335,8 @@ function pintarBadge() {
   const b = $('#badge');
   b.textContent = n > 99 ? '99+' : n;
   b.classList.toggle('oculto', !n || ruta().vista === 'novedades');
+  const pr = $('#badge-pr'), np = solicitudesPendientes().length;
+  if (pr) { pr.textContent = np; pr.classList.toggle('oculto', !np); }
 }
 
 // ------------------------------------------------------------ vista: inventario / buscar
@@ -329,7 +346,7 @@ function tarjetaComp(c) {
     <div class="thumb">${c.photo_url ? `<img src="${esc(c.photo_url)}" alt="" loading="lazy">` : `<span class="sigla">${SIGLA_CAT[c.category] || '··'}</span>`}</div>
     <div class="crece">
       <div class="nombre">${esc(c.name)}</div>
-      <div class="sub"><span>${esc(c.category)}</span>${c.quantity === 0 ? '<span class="etq agotado">Agotado</span>' : ''}${prest ? `<span class="etq prestado">${prest} prestado${prest > 1 ? 's' : ''}</span>` : ''}</div>
+      <div class="sub"><span>${esc(c.category)}</span>${c.quantity === 0 ? '<span class="etq agotado">Agotado</span>' : bajoMinimo(c) ? '<span class="etq prestado">Quedan pocos</span>' : ''}${prest ? `<span class="etq prestado">${prest} prestado${prest > 1 ? 's' : ''}</span>` : ''}</div>
     </div>
     <div class="lado">
       <span class="caja-pill ${c.box ? '' : 'sin'}">${nombreCaja(c.box)}</span>
@@ -350,11 +367,23 @@ function vistaInventario(v) {
     </div>
     ${instalable ? `<div class="tarjeta instalar"><span class="ico-caja">${ico('movil')}</span><div class="crece peq"><b>Instálala en tu celular</b><div class="suave">Para abrirla como app y recibir avisos.</div></div><button class="btn chico acento" data-action="instalar">Cómo</button><button class="cerrar-x" data-action="no-instalar" aria-label="Ocultar">${ico('x')}</button></div>` : ''}
     ${pedirAvisos ? `<div class="tarjeta instalar"><span class="ico-caja">${ico('campana')}</span><div class="crece peq"><b>Activa los avisos</b><div class="suave">Para enterarte cuando alguien agregue, saque o preste algo.</div></div><button class="btn chico acento" data-action="activar-push">Activar</button></div>` : ''}
+    ${!S.q && !S.cat ? atajos() : ''}
     ${!S.q && !S.cat ? `<a class="tarjeta instalar enlace-ia" href="#proyectos"><span class="ico-caja">${ico('ia')}</span><div class="crece peq"><b>¿Tienes un proyecto?</b><div class="suave">La IA revisa si les alcanza con lo que hay o qué falta comprar.</div></div>${ico('sig')}</a>` : ''}
     <div id="lista"></div>`;
   const q = $('#q');
   q.oninput = () => { S.q = q.value; pintarLista(); };
   pintarLista();
+}
+
+// Accesos rápidos del inicio: lista de compras y calculadora.
+function atajos() {
+  const pend = porComprar().length, acaban = sugerenciasCompra().length;
+  return `<div class="atajos">
+    <a class="tarjeta atajo" href="#compras"><span class="ico-caja">${ico('carrito')}</span>
+      <span class="crece"><b>Lista de compras</b><span class="peq suave">${pend ? `${pend} por comprar` : 'Nada pendiente'}${acaban ? ` · ${acaban} se acaba${acaban === 1 ? '' : 'n'}` : ''}</span></span></a>
+    <a class="tarjeta atajo" href="#calculadora"><span class="ico-caja">${ico('resistencia')}</span>
+      <span class="crece"><b>Calculadora</b><span class="peq suave">Colores de resistencias</span></span></a>
+  </div>`;
 }
 
 function pintarLista() {
@@ -406,6 +435,9 @@ function vistaComponente(v, id) {
       <div><b>${disp}</b><span>en la caja</span></div>
       <div><b>${c.quantity - disp}</b><span>prestados</span></div>
     </div>
+    ${bajoMinimo(c) ? `<div class="aviso amarillo">${ico('carrito')} <span class="crece">${c.quantity === 0 ? '<b>Se acabó.</b>' : `<b>Quedan pocos:</b> el mínimo es ${c.min_quantity}.`}
+      ${porComprar().some(s => s.component_id === c.id) ? ' Ya está en la lista de compras.' : ''}</span>
+      ${porComprar().some(s => s.component_id === c.id) ? `<a class="btn chico" href="#compras">Ver lista</a>` : `<button class="btn chico" data-action="sugerencia-compra" data-id="${c.id}">${ico('mas')} A la lista</button>`}</div>` : ''}
     <div class="botones">
       <button class="btn" data-action="ajustar" data-modo="saco" data-id="${c.id}" ${disp ? '' : 'disabled'}>${ico('menos')} Saqué / gasté</button>
       <button class="btn" data-action="ajustar" data-modo="sumo" data-id="${c.id}">${ico('mas')} Agregué más</button>
@@ -417,6 +449,8 @@ function vistaComponente(v, id) {
     ${activos.length ? `<h3>Quién lo tiene ahora</h3><div class="lista">${activos.map(tarjetaPrestamo).join('')}</div>` : ''}
 
     ${c.notes ? `<h3>Descripción</h3><div class="tarjeta" style="white-space:pre-wrap">${esc(c.notes)}</div>` : ''}
+
+    ${seccionTecnica(c)}
 
     <h3>Observaciones</h3>
     <div class="lista">${obs.map(o => `<div class="obs"><div style="white-space:pre-wrap">${esc(o.text)}</div>
@@ -442,12 +476,92 @@ function vistaComponente(v, id) {
       await registrar('observacion', c, `comentó en ${c.name}: "${texto.slice(0, 90)}${texto.length > 90 ? '…' : ''}"`);
     });
   };
+  cargarFicha(c);
   conectarBotonesFoto(c.id, async url => {
     const vieja = c.photo_url;
     await store.update('components', c.id, { photo_url: url, updated_by: S.me.name, updated_at: ahora() });
     if (vieja) store.removePhoto(vieja).catch(() => {});
     await registrar('foto', c, `${vieja ? 'cambió' : 'agregó'} la foto de ${c.name}`);
   });
+}
+
+// ------------------------------------------------------------ ficha técnica
+const esPrecision = c => /1\s*%|precisi/i.test(`${c.name} ${(c.aliases || []).join(' ')}`);
+const enlaceDatasheet = t => `https://www.google.com/search?q=${encodeURIComponent(`${t} datasheet pdf`)}`;
+
+// Resistencias: sus colores. Lo que tiene hoja de datos: la ficha técnica.
+function seccionTecnica(c) {
+  if (c.category === 'Resistencias') {
+    const ohm = R.ohmDeNombre(c.name);
+    if (!ohm) return '';
+    const nb = esPrecision(c) ? 5 : 4;
+    const b = R.bandasDeValor(ohm, nb);
+    if (!b) return '';
+    return `<h3>Código de colores</h3>
+      <a class="tarjeta colores-comp" href="#calculadora" data-action="calc-desde" data-ohm="${ohm}" data-nb="${nb}">
+        ${R.dibujo(b.sel, nb)}
+        <div class="peq">${b.sel.map(i => R.COLORES[i].n).join(' · ')}</div>
+        <div class="peq suave">${nb} bandas${nb === 5 ? ' (precisión)' : ''} · toca para abrir la calculadora</div></a>`;
+  }
+  if (!CATS_FICHA.includes(c.category)) return '';
+  return `<h3>Ficha técnica</h3><div id="ficha">${S.fichaRevisada.has(c.id) || S.fichas[c.id] ? htmlFicha(c) : '<p class="suave peq">Cargando…</p>'}</div>`;
+}
+
+async function cargarFicha(c) {
+  if (c.category === 'Resistencias' || !CATS_FICHA.includes(c.category) || S.fichas[c.id]) return;
+  try {
+    const f = await store.ficha(c.id);
+    if (f) S.fichas[c.id] = f;
+  } catch (e) { console.warn('ficha', e); }
+  S.fichaRevisada.add(c.id);
+  const cont = $('#ficha');
+  if (cont && ruta().arg === c.id) cont.innerHTML = htmlFicha(c);
+}
+
+function htmlFicha(c) {
+  const f = S.fichas[c.id], d = f?.data;
+  const generando = S.generandoFicha.has(c.id);
+  const buscar = enlaceDatasheet(d?.buscar || c.name);
+  if (!d) return `<div class="tarjeta">
+      <p style="margin-top:0">Pines, voltajes, para qué sirve y qué cuidar. La IA lo resume del datasheet una sola vez y queda guardado para todos.</p>
+      <p class="error" id="ficha-error"></p>
+      <div class="botones">
+        <button class="btn acento" data-action="generar-ficha" data-id="${c.id}" ${generando ? 'disabled' : ''}>${ico('libro')} ${generando ? 'Armando la ficha… (unos segundos)' : 'Ver ficha técnica'}</button>
+        <a class="btn" href="${buscar}" target="_blank" rel="noopener">${ico('externo')} Buscar datasheet (PDF)</a>
+      </div></div>`;
+  const lista = xs => `<ul class="dudas">${xs.map(x => `<li>${esc(x)}</li>`).join('')}</ul>`;
+  return `<div class="tarjeta ficha">
+      ${d.referencia && d.referencia !== c.name ? `<div class="peq suave">Referencia: <b>${esc(d.referencia)}</b></div>` : ''}
+      <p style="margin-top:4px">${esc(d.resumen)}</p>
+      ${d.especificaciones?.length ? `<table class="tabla-ficha"><tbody>${d.especificaciones.map(e => `<tr><th>${esc(e.nombre)}</th><td>${esc(e.valor)}</td></tr>`).join('')}</tbody></table>` : ''}
+      ${d.pines?.length ? `<h4>Pines</h4><table class="tabla-ficha pines"><thead><tr><th>Pin</th><th>Nombre</th><th>Para qué</th></tr></thead><tbody>${d.pines.map(p => `<tr><td>${esc(p.pin)}</td><td><b>${esc(p.nombre)}</b></td><td>${esc(p.funcion)}</td></tr>`).join('')}</tbody></table>` : ''}
+      ${d.uso_tipico?.length ? `<h4>Se usa para</h4>${lista(d.uso_tipico)}` : ''}
+      ${d.cuidados?.length ? `<h4>${ico('alerta')} Cuidado con</h4>${lista(d.cuidados)}` : ''}
+      <p class="ayuda">${d.confianza === 'baja' ? '<b>Ojo: la IA no está segura de qué referencia exacta es.</b> ' : ''}La armó una IA a partir de lo que sabe del datasheet: antes de conectar algo delicado, confirma en el datasheet oficial.</p>
+      <p class="error" id="ficha-error"></p>
+      <div class="botones">
+        <a class="btn chico" href="${buscar}" target="_blank" rel="noopener">${ico('externo')} Datasheet oficial (PDF)</a>
+        <button class="btn chico" data-action="generar-ficha" data-id="${c.id}" ${generando ? 'disabled' : ''}>${generando ? 'Rehaciendo…' : 'Rehacer ficha'}</button>
+      </div>
+      <p class="peq suave" style="margin-bottom:0">Ficha armada ${hace(f.updated_at)}${f.model ? ` · ${esc(f.model)}` : ''}</p></div>`;
+}
+
+async function generarFicha(id) {
+  const c = compById(id);
+  if (!c || S.generandoFicha.has(id)) return;
+  S.generandoFicha.add(id);
+  const pintar = () => { const cont = $('#ficha'); if (cont && ruta().arg === id) cont.innerHTML = htmlFicha(c); };
+  pintar();
+  try {
+    S.fichas[id] = await store.generarFicha(id);
+    S.generandoFicha.delete(id);
+    pintar();
+  } catch (e) {
+    S.generandoFicha.delete(id);
+    pintar();
+    const err = $('#ficha-error');
+    if (err && ruta().arg === id) err.textContent = e.message; else toast(e.message, 'error');
+  }
 }
 
 // ------------------------------------------------------------ vista: cajas
@@ -506,7 +620,7 @@ function estadoProyecto(p) {
   });
   const comprar = [
     ...partes.filter(t => t.faltan).map(t => ({
-      nombre: t.c?.name || t.nombre, cantidad: t.faltan, para_que: t.para_que, obligatorio: true,
+      nombre: t.c?.name || t.nombre, cantidad: t.faltan, para_que: t.para_que, obligatorio: true, component_id: t.c?.id || null,
       especificacion: !t.c ? 'Ya no está en el inventario.' : `Se necesitan ${t.cantidad} y hay ${t.hay} en la caja.${prestadas(t.c.id) ? ` Hay ${prestadas(t.c.id)} prestadas: si las devuelven, puede que no toque comprar.` : ''}`,
     })),
     ...(r.comprar || []),
@@ -546,15 +660,19 @@ function vistaProyectos(v) {
 function pintarAnalizando() {
   for (const b of document.querySelectorAll('#p-enviar, #p-otra')) {
     b.disabled = !!S.analizando;
-    if (S.analizando) b.textContent = 'La IA está revisando… (puede tardar hasta 2 minutos)';
+    if (S.analizando) {
+      const seg = Math.round((Date.now() - S.analizando) / 1000);
+      b.textContent = `La IA está revisando… ${seg} s${seg < 40 ? ' (suele tardar 15 a 40 s)' : ' (ya casi)'}`;
+    }
   }
 }
 
 async function analizar(texto, id = null) {
   if (S.analizando) return;
-  S.analizando = true;
+  S.analizando = Date.now();
   if ($('#p-error')) $('#p-error').textContent = '';
   pintarAnalizando();
+  const reloj = setInterval(pintarAnalizando, 1000);
   try {
     const p = await store.analizarProyecto(texto, id);
     S.projects = [p, ...S.projects.filter(x => x.id !== p.id)];
@@ -567,7 +685,7 @@ async function analizar(texto, id = null) {
     render();
     const err = $('#p-error');
     if (err) err.textContent = ex.message; else toast(ex.message, 'error');
-  }
+  } finally { clearInterval(reloj); }
 }
 
 function vistaProyecto(v, id) {
@@ -585,7 +703,8 @@ function vistaProyecto(v, id) {
 
     ${e.obligatorios.length ? `<h3>Falta comprar (${e.obligatorios.length})</h3><div class="lista">${e.obligatorios.map(compra).join('')}</div>` : ''}
     ${e.opcionales.length ? `<h3>Opcional (${e.opcionales.length})</h3><div class="lista">${e.opcionales.map(compra).join('')}</div>` : ''}
-    ${e.comprar.length ? `<div class="botones"><button class="btn" data-action="compartir-compras" data-id="${p.id}">${ico('compartir')} Compartir lista de compras</button></div>` : ''}
+    ${e.comprar.length ? `<div class="botones"><button class="btn acento" data-action="proyecto-a-lista" data-id="${p.id}">${ico('carrito')} Pasar a la lista de compras</button>
+      <button class="btn" data-action="compartir-compras" data-id="${p.id}">${ico('compartir')} Compartir</button></div>` : ''}
 
     <h3>Lo que ya tienen (${e.partes.filter(t => t.hay).length})</h3>
     <div class="lista">${e.partes.filter(t => t.hay).map(t => `<a class="comp" href="#comp/${t.component_id}">
@@ -623,6 +742,200 @@ async function compartirCompras(p) {
   } catch (ex) { if (ex.name !== 'AbortError') toast('No se pudo compartir la lista.', 'error'); }
 }
 
+// ------------------------------------------------------------ vista: lista de compras
+// Componentes que se acabaron o bajaron del mínimo y que aún no están en la lista.
+function sugerenciasCompra() {
+  const enLista = new Set(porComprar().map(x => x.component_id).filter(Boolean));
+  return S.components.filter(c => bajoMinimo(c) && !enLista.has(c.id))
+    .sort((a, b) => a.quantity - b.quantity || a.name.localeCompare(b.name, 'es'));
+}
+// Cuántos pedir para volver a tener el mínimo (o 1 si no tiene mínimo).
+const faltaParaMinimo = c => Math.max(1, (c.min_quantity ?? 0) - c.quantity);
+
+function vistaCompras(v) {
+  const pend = porComprar();
+  const sug = sugerenciasCompra();
+  const hechas = S.shopping.filter(x => x.bought_at).sort((a, b) => b.bought_at.localeCompare(a.bought_at)).slice(0, 15);
+  v.innerHTML = `
+    <a class="volver" href="#inventario">${ico('atras')} Volver</a>
+    <div class="fila entre"><h2>Lista de compras</h2><button class="btn chico acento" data-action="agregar-compra">${ico('mas')} Agregar</button></div>
+    <div class="lista">${pend.map(x => {
+      const c = compById(x.component_id);
+      return `<div class="tarjeta compra">
+        <div class="fila entre"><b>${c ? `<a href="#comp/${c.id}">${esc(x.name)}</a>` : esc(x.name)}</b><span class="qty">× ${x.quantity}</span></div>
+        ${x.notes ? `<div class="peq">${esc(x.notes)}</div>` : ''}
+        <div class="peq suave">${c ? `Hay ${c.quantity} en la ${nombreCaja(c.box).toLowerCase()} · ` : ''}lo anotó ${esc(x.added_by || '—')} ${hace(x.created_at)}</div>
+        <div class="botones" style="margin-top:6px">
+          <button class="btn chico prim" data-action="comprado" data-id="${x.id}">${ico('check')} Ya lo compré</button>
+          <button class="btn chico" data-action="editar-compra" data-id="${x.id}">${ico('editar')}</button>
+          <button class="btn chico peligro" data-action="quitar-compra" data-id="${x.id}" aria-label="Quitar de la lista">${ico('basura')}</button>
+        </div></div>`;
+    }).join('') || `<div class="tarjeta vacio"><div class="grande">${ico('carrito')}</div><p class="suave">No hay nada pendiente por comprar.</p></div>`}</div>
+    ${pend.length ? `<div class="botones"><button class="btn" data-action="compartir-lista">${ico('compartir')} Compartir la lista</button></div>` : ''}
+
+    ${sug.length ? `<h3>Se están acabando (${sug.length})</h3>
+      <div class="lista">${sug.map(c => `<div class="tarjeta fila">
+        <div class="crece"><a href="#comp/${c.id}"><b>${esc(c.name)}</b></a>
+          <div class="peq suave">${c.quantity === 0 ? 'Se acabó' : `Quedan ${c.quantity}, el mínimo es ${c.min_quantity}`} · ${nombreCaja(c.box)}</div></div>
+        <button class="btn chico" data-action="sugerencia-compra" data-id="${c.id}">${ico('mas')} A la lista</button></div>`).join('')}</div>` : ''}
+    <p class="ayuda">Aquí salen solos los que se acaban. Para que avise antes, edita el componente y llena «Avisar cuando queden menos de». Si algo no se va a volver a comprar, ponle 0.</p>
+
+    ${hechas.length ? `<h3>Ya comprado</h3><div class="lista">${hechas.map(x => `<div class="tarjeta peq fila entre">
+      <span>${x.quantity} × ${esc(x.name)}</span><span class="suave">${esc(x.bought_by || '')} · ${hace(x.bought_at)}</span></div>`).join('')}</div>` : ''}`;
+}
+
+function formCompra(x = null, preset = {}) {
+  const raiz = abrirHoja(`
+    <h2>${x ? 'Editar' : 'Agregar a la lista de compras'}</h2>
+    <form id="f-compra">
+      <label for="co-nombre">¿Qué hay que comprar?</label>
+      <input id="co-nombre" class="campo" required maxlength="120" autocomplete="off" placeholder="Ej: pilas AA, servo MG996R" value="${esc(x?.name ?? preset.nombre ?? '')}">
+      <div class="ayuda" id="co-ya"></div>
+      <label for="co-n">Cantidad</label>
+      <input id="co-n" class="campo" type="number" inputmode="numeric" min="1" value="${x?.quantity ?? preset.cantidad ?? 1}">
+      <label for="co-notas">Detalles <span class="suave">(opcional)</span></label>
+      <input id="co-notas" class="campo" maxlength="300" placeholder="Ej: de 5 V, la de la tienda de la 19" value="${esc(x?.notes ?? preset.notas ?? '')}">
+      <p class="error" id="co-error"></p>
+      <div class="botones"><button type="button" class="btn" data-action="cerrar">Cancelar</button><button class="btn prim">Guardar</button></div>
+    </form>`);
+  const nombre = $('#co-nombre', raiz);
+  let vinculado = x?.component_id ?? preset.component_id ?? null;
+  const pintar = () => {
+    if (!x && !preset.component_id) vinculado = parecidos(nombre.value, S.components).find(p => p.exacto)?.comp.id || null;
+    const c = compById(vinculado);
+    $('#co-ya', raiz).textContent = c ? `Es «${c.name}»: hay ${c.quantity} en la ${nombreCaja(c.box).toLowerCase()}. Al comprarlo se puede sumar ahí.` : '';
+  };
+  nombre.oninput = pintar;
+  pintar();
+  if (!x) setTimeout(() => nombre.focus(), 50);
+  $('#f-compra', raiz).onsubmit = async e => {
+    e.preventDefault();
+    const name = nombre.value.trim().replace(/\s+/g, ' ');
+    const quantity = Math.max(1, parseInt($('#co-n', raiz).value, 10) || 1);
+    const notes = $('#co-notas', raiz).value.trim();
+    if (!name) { $('#co-error', raiz).textContent = 'Escribe qué hay que comprar.'; return; }
+    try {
+      if (x) await store.update('shopping', x.id, { name, quantity, notes, component_id: vinculado });
+      else await agregarCompra({ name, quantity, notes, component_id: vinculado });
+      cerrarHoja();
+    } catch (ex) { $('#co-error', raiz).textContent = ex.message; }
+  };
+}
+
+async function agregarCompra(item, avisar = true) {
+  const fila = await store.insert('shopping', { id: uuid(), added_by: S.me.name, bought_by: null, bought_at: null, ...item });
+  if (avisar) {
+    await registrar('compra', { id: item.component_id, name: item.name }, `anotó en la lista de compras: ${item.quantity} × ${item.name}`);
+    toast('Agregado a la lista de compras');
+  }
+  return fila;
+}
+
+async function marcarComprado(x) {
+  const c = compById(x.component_id);
+  const opciones = c
+    ? [{ valor: 'sumar', texto: `Sí, y ya lo guardé en la ${nombreCaja(c.box).toLowerCase()}`, clase: 'prim' }, { valor: 'solo', texto: 'Sí, pero aún no lo guardo' }]
+    : [{ valor: 'solo', texto: 'Sí, ya lo compré', clase: 'prim' }];
+  const r = await preguntar('¿Ya lo compraron?', `${x.quantity} × <b>${esc(x.name)}</b>${c ? `<br><br>Si ya lo guardaste, se suman ${x.quantity} a los ${c.quantity} que hay.` : ''}`, opciones);
+  if (!r) return;
+  await intentar(async () => {
+    await store.update('shopping', x.id, { bought_by: S.me.name, bought_at: ahora() });
+    if (r === 'sumar') {
+      const actual = compById(c.id) || c;
+      const q = actual.quantity + x.quantity;
+      await store.update('components', c.id, { quantity: q, updated_by: S.me.name, updated_at: ahora() });
+      await registrar('sumo', c, `compró ${x.quantity} × ${c.name} (ahora hay ${q}) — caja ${c.box ?? '—'}`);
+    } else await registrar('compra', { id: x.component_id, name: x.name }, `compró ${x.quantity} × ${x.name}`);
+    toast('Listo, marcado como comprado');
+  });
+}
+
+async function compartirTexto(text) {
+  try {
+    if (navigator.share) await navigator.share({ text });
+    else { await navigator.clipboard.writeText(text); toast('Copiado'); }
+  } catch (ex) { if (ex.name !== 'AbortError') toast('No se pudo compartir.', 'error'); }
+}
+
+async function proyectoALista(p) {
+  const e = estadoProyecto(p);
+  const ya = new Set(porComprar().map(x => normalizeKey(x.name)));
+  const nuevos = xs => xs.filter(x => !ya.has(normalizeKey(x.nombre)));
+  const obl = nuevos(e.obligatorios), opc = nuevos(e.opcionales);
+  if (!obl.length && !opc.length) { toast('Todo eso ya está en la lista de compras.'); return; }
+  const opciones = [];
+  if (obl.length) opciones.push({ valor: 'obl', texto: `Lo que falta (${obl.length})`, clase: 'prim' });
+  if (opc.length) opciones.push({ valor: 'todo', texto: `Todo, también lo opcional (${obl.length + opc.length})` });
+  const r = await preguntar('¿Qué paso a la lista?', `Se agregan a la lista de compras del grupo, con la nota «${esc(p.title)}».`, opciones);
+  if (!r) return;
+  const items = r === 'todo' ? [...obl, ...opc] : obl;
+  await intentar(async () => {
+    for (const x of items) {
+      const notas = [p.title, x.especificacion && !x.component_id ? sinRef(x.especificacion) : ''].filter(Boolean).join(' — ').slice(0, 300);
+      await agregarCompra({ name: x.nombre.slice(0, 120), quantity: x.cantidad, notes: notas, component_id: x.component_id || null }, false);
+    }
+    await registrar('compra', null, `pasó ${items.length} cosa${items.length === 1 ? '' : 's'} del proyecto «${p.title}» a la lista de compras`);
+    toast('Agregado a la lista de compras');
+    location.hash = 'compras';
+  });
+}
+
+// ------------------------------------------------------------ vista: calculadora de resistencias
+function vistaCalculadora(v) {
+  v.innerHTML = `
+    <a class="volver" href="#inventario">${ico('atras')} Volver</a>
+    <h2>Calculadora de resistencias</h2>
+    <div class="segmento">${[3, 4, 5, 6].map(n => `<button class="${S.calc.nb === n ? 'activo' : ''}" data-action="calc-nb" data-nb="${n}">${n} bandas</button>`).join('')}</div>
+    <div class="tarjeta centro calc-res" id="calc-res"></div>
+    <div id="calc-bandas"></div>
+    <h3>Al revés: ¿qué colores tiene?</h3>
+    <input id="calc-valor" class="campo" placeholder="Escribe el valor. Ej: 4k7, 220, 1M, 2,2k" autocomplete="off" inputmode="text">
+    <p class="ayuda" id="calc-aviso"></p>
+    <h3>¿La tienen?</h3>
+    <div id="calc-tienen"></div>`;
+  $('#calc-valor').oninput = e => {
+    const ohm = R.ohmDeTexto(e.target.value);
+    const aviso = $('#calc-aviso');
+    if (!e.target.value.trim()) { aviso.textContent = ''; return; }
+    if (!ohm) { aviso.textContent = 'No entendí ese valor. Prueba así: 470, 4k7, 4,7k o 1M.'; return; }
+    const b = R.bandasDeValor(ohm, S.calc.nb, R.valorDeBandas(S.calc.sel, S.calc.nb).tol);
+    if (!b) { aviso.textContent = 'Ese valor no se puede marcar con colores.'; return; }
+    S.calc.sel = b.sel;
+    aviso.textContent = b.exacto ? '' : `Con ${S.calc.nb} bandas no sale exacto ${R.formatoOhm(ohm)}: lo más cercano es ${R.formatoOhm(b.ohm)}.${S.calc.nb < 5 ? ' Prueba con 5 bandas.' : ''}`;
+    pintarCalc();
+  };
+  pintarCalc();
+}
+
+function pintarCalc() {
+  const { nb, sel } = S.calc;
+  const pp = R.papeles(nb);
+  const { ohm, tol, tc } = R.valorDeBandas(sel, nb);
+  $('#calc-res').innerHTML = `${R.dibujo(sel, nb)}
+    <div class="valor-res">${R.formatoOhm(ohm)} <span>±${String(tol).replace('.', ',')} %</span></div>
+    <div class="peq suave">Entre ${R.formatoOhm(ohm * (1 - tol / 100))} y ${R.formatoOhm(ohm * (1 + tol / 100))}${tc != null ? ` · ${tc} ppm/°C` : ''}</div>`;
+  $('#calc-bandas').innerHTML = pp.map((p, k) => {
+    const ops = R.opciones(p.tipo, k === 0);
+    const actual = R.COLORES[sel[k]];
+    return `<div class="banda"><div class="peq"><b>${p.nombre}</b> <span class="suave">(${p.que})</span>: ${actual ? esc(actual.n) : '—'}</div>
+      <div class="colores">${ops.map(o => `<button class="color ${o.i === sel[k] ? 'activo' : ''}" style="--c:${o.hex}" data-action="calc-color" data-b="${k}" data-c="${o.i}" title="${o.n}" aria-label="${o.n}"></button>`).join('')}</div></div>`;
+  }).join('');
+  // ¿Hay resistencias de ese valor en el inventario?
+  const tienen = S.components.filter(c => c.category === 'Resistencias' && Math.abs((R.ohmDeNombre(c.name) || -1) - ohm) < ohm * 1e-6);
+  $('#calc-tienen').innerHTML = tienen.length
+    ? `<div class="lista">${tienen.map(tarjetaComp).join('')}</div>`
+    : `<p class="suave">No hay resistencias de ${R.formatoOhm(ohm)} registradas.</p>
+       <button class="btn chico" data-action="agregar-compra" data-nombre="Resistencia ${R.formatoOhm(ohm)}">${ico('carrito')} Anotar en la lista de compras</button>`;
+}
+
+// Al cambiar el número de bandas se conserva el valor.
+function calcCambiarBandas(nb) {
+  const { ohm, tol } = R.valorDeBandas(S.calc.sel, S.calc.nb);
+  const b = R.bandasDeValor(ohm, nb, S.calc.nb >= 4 && nb >= 4 ? tol : null);
+  S.calc = { nb, sel: b?.sel || R.bandasDeValor(1000, nb).sel };
+  render();
+}
+
 // ------------------------------------------------------------ vista: préstamos
 function tarjetaPrestamo(l) {
   const vencido = !l.returned_at && l.due_at && l.due_at < ahora().slice(0, 10);
@@ -645,15 +958,95 @@ function tarjetaPrestamo(l) {
 function vistaPrestamos(v) {
   const activos = S.loans.filter(l => !l.returned_at).sort((a, b) => (a.due_at || '9').localeCompare(b.due_at || '9'));
   const devueltos = S.loans.filter(l => l.returned_at).sort((a, b) => b.returned_at.localeCompare(a.returned_at));
-  const lista = S.loanTab === 'activos' ? activos : devueltos;
+  const pend = solicitudesPendientes();
+  const hayEnlace = S.loan_requests.length || S.public_links.length;
+  if (S.loanTab === 'solicitudes' && !hayEnlace) S.loanTab = 'activos';
+  const seg = (tab, texto) => `<button class="${S.loanTab === tab ? 'activo' : ''}" data-action="loan-tab" data-tab="${tab}">${texto}</button>`;
+  let cuerpo;
+  if (S.loanTab === 'solicitudes') {
+    const atendidas = S.loan_requests.filter(r => r.status !== 'pendiente').slice(0, 20);
+    cuerpo = `${pend.map(tarjetaSolicitud).join('') || `<div class="tarjeta vacio"><div class="grande">${ico('enlace')}</div><p class="suave">No hay solicitudes esperando. Las personas de afuera piden con el enlace que se crea en tu perfil (arriba a la derecha).</p></div>`}
+      ${atendidas.length ? `<h3>Ya respondidas</h3>${atendidas.map(tarjetaSolicitud).join('')}` : ''}`;
+  } else {
+    const lista = S.loanTab === 'activos' ? activos : devueltos;
+    cuerpo = lista.map(tarjetaPrestamo).join('') ||
+      `<div class="tarjeta vacio"><div class="grande">${ico('prestamo')}</div><p class="suave">${S.loanTab === 'activos' ? 'Nadie tiene nada prestado. Todo está en sus cajas.' : 'Aún no hay préstamos devueltos.'}</p></div>`;
+  }
   v.innerHTML = `
     <div class="fila entre"><h2>Préstamos</h2><button class="btn chico acento" data-action="prestar">${ico('mas')} Prestar</button></div>
+    ${pend.length && S.loanTab !== 'solicitudes' ? `<button class="aviso azul ancho-total" data-action="loan-tab" data-tab="solicitudes">${ico('enlace')} <span class="crece"><b>${pend.length === 1 ? '1 persona pide' : `${pend.length} solicitudes piden`} algo prestado.</b> Toca para responder.</span>${ico('sig')}</button>` : ''}
     <div class="segmento">
-      <button class="${S.loanTab === 'activos' ? 'activo' : ''}" data-action="loan-tab" data-tab="activos">Prestados ahora (${activos.length})</button>
-      <button class="${S.loanTab === 'devueltos' ? 'activo' : ''}" data-action="loan-tab" data-tab="devueltos">Historial (${devueltos.length})</button>
+      ${seg('activos', `Prestados (${activos.length})`)}
+      ${hayEnlace ? seg('solicitudes', `Solicitudes${pend.length ? ` (${pend.length})` : ''}`) : ''}
+      ${seg('devueltos', `Historial (${devueltos.length})`)}
     </div>
-    <div class="lista" style="margin-top:12px">${lista.map(tarjetaPrestamo).join('') ||
-      `<div class="tarjeta vacio"><div class="grande">${ico('prestamo')}</div><p class="suave">${S.loanTab === 'activos' ? 'Nadie tiene nada prestado. Todo está en sus cajas.' : 'Aún no hay préstamos devueltos.'}</p></div>`}</div>`;
+    <div class="lista" style="margin-top:12px">${cuerpo}</div>`;
+}
+
+// Enlace directo a WhatsApp si el contacto parece un celular de Colombia.
+function enlaceContacto(t) {
+  const d = String(t || '').replace(/\D/g, '');
+  if (/^3\d{9}$/.test(d)) return `https://wa.me/57${d}`;
+  if (/^573\d{9}$/.test(d)) return `https://wa.me/${d}`;
+  if (/^\S+@\S+\.\S+$/.test(String(t).trim())) return `mailto:${String(t).trim()}`;
+  return null;
+}
+
+function tarjetaSolicitud(r) {
+  const c = compById(r.component_id);
+  const disp = c ? disponibles(c) : 0;
+  const link = enlaceContacto(r.requester_contact);
+  const estado = { pendiente: '<span class="etq prestado">Esperando</span>', aprobada: '<span class="etq ok">Prestado</span>', rechazada: '<span class="etq agotado">No se prestó</span>' }[r.status];
+  return `<div class="tarjeta prestamo-card ${r.status === 'pendiente' ? 'solicitud' : ''}">
+    <div class="fila entre envolver"><span class="quien">${esc(r.requester_name)}</span>${estado}</div>
+    <div>${r.status === 'pendiente' ? 'Pide' : 'Pidió'} ${r.quantity} × ${c ? `<a href="#comp/${c.id}">${esc(c.name)}</a>` : esc(r.component_name)}${r.status === 'pendiente' ? ` <span class="suave peq">· ${c ? `hay ${disp} en la ${nombreCaja(c.box).toLowerCase()}` : 'ya no está en el inventario'}</span>` : ''}</div>
+    <div class="peq">${ico('tel')} ${link ? `<a href="${esc(link)}" target="_blank" rel="noopener">${esc(r.requester_contact)}</a>` : esc(r.requester_contact)}</div>
+    ${r.message ? `<div class="peq">${ico('mensaje')} ${esc(r.message)}</div>` : ''}
+    <div class="peq suave">Lo pidió ${hace(r.created_at)}${r.handled_by ? ` · respondió ${esc(r.handled_by)}` : ''}</div>
+    ${r.status === 'pendiente' ? `<div class="botones" style="margin-top:6px">
+      <button class="btn chico prim" data-action="aprobar-solicitud" data-id="${r.id}" ${c && disp ? '' : 'disabled'}>${ico('check')} Prestar</button>
+      <button class="btn chico" data-action="rechazar-solicitud" data-id="${r.id}">No se puede</button></div>` : ''}
+  </div>`;
+}
+
+function formAprobar(r) {
+  const c = compById(r.component_id);
+  if (!c) { toast('Ese componente ya no está en el inventario.', 'error'); return; }
+  const disp = disponibles(c);
+  const raiz = abrirHoja(`
+    <h2>Prestar a ${esc(r.requester_name)}</h2>
+    <p class="suave">${esc(c.name)} · ${nombreCaja(c.box)} · hay ${disp} disponible${disp === 1 ? '' : 's'}.</p>
+    <form id="f-apr">
+      <div class="dos">
+        <div><label for="apr-n">Cantidad</label><input id="apr-n" class="campo" type="number" inputmode="numeric" min="1" max="${disp}" value="${Math.min(r.quantity, disp)}"></div>
+        <div><label for="apr-hasta">Devolver antes de <span class="suave">(opcional)</span></label><input id="apr-hasta" class="campo" type="date"></div>
+      </div>
+      <label for="apr-notas">Nota <span class="suave">(opcional)</span></label>
+      <input id="apr-notas" class="campo" maxlength="200" value="${esc(r.message)}">
+      <p class="ayuda">Queda registrado como préstamo externo con su contacto: ${esc(r.requester_contact)}.</p>
+      <p class="error" id="apr-error"></p>
+      <div class="botones"><button type="button" class="btn" data-action="cerrar">Cancelar</button><button class="btn prim">Registrar préstamo</button></div>
+    </form>`);
+  $('#f-apr', raiz).onsubmit = async e => {
+    e.preventDefault();
+    const err = $('#apr-error', raiz);
+    const actual = compById(c.id) || c;
+    const n = parseInt($('#apr-n', raiz).value, 10);
+    if (!(n > 0)) { err.textContent = 'La cantidad debe ser al menos 1.'; return; }
+    if (n > disponibles(actual)) { err.textContent = `Solo hay ${disponibles(actual)} disponibles.`; return; }
+    try {
+      const l = await store.insert('loans', {
+        id: uuid(), component_id: c.id, component_name: c.name, box: c.box, quantity: n,
+        borrower_kind: 'externo', borrower_name: r.requester_name, borrower_contact: r.requester_contact,
+        lent_by: S.me.name, lent_at: ahora(), due_at: $('#apr-hasta', raiz).value || null,
+        returned_at: null, notes: $('#apr-notas', raiz).value.trim(),
+      });
+      await store.update('loan_requests', r.id, { status: 'aprobada', handled_by: S.me.name, handled_at: ahora(), loan_id: l.id });
+      await registrar('prestamo', c, `prestó ${n} × ${c.name} a ${r.requester_name} (lo pidió por el enlace) — sale de la caja ${c.box ?? '—'}`);
+      cerrarHoja();
+      toast('Préstamo registrado. Avísale que puede recogerlo.');
+    } catch (ex) { err.textContent = ex.message; }
+  };
 }
 
 // ------------------------------------------------------------ vista: novedades
@@ -724,6 +1117,9 @@ function formComponente(c = null, preset = {}) {
       </div>
       <label for="f-caja">¿En qué caja queda?</label>
       ${selectorCaja(c?.box ?? (preset.caja ? +preset.caja : undefined))}
+      <label for="f-min">Avisar cuando queden menos de <span class="suave">(opcional)</span></label>
+      <input id="f-min" class="campo" type="number" inputmode="numeric" min="0" placeholder="Ej: 5" value="${c?.min_quantity ?? ''}">
+      <p class="ayuda">Si quedan menos, sale en la lista de compras. Vacío: solo avisa cuando se acabe. 0: nunca avisa.</p>
       <label for="f-notas">Descripción <span class="suave">(opcional)</span></label>
       <textarea id="f-notas" class="campo" maxlength="1000" placeholder="Ej: amplificador operacional, encapsulado DIP-8">${esc(c?.notes ?? '')}</textarea>
       ${editando ? '' : `<label>Foto <span class="suave">(opcional)</span></label>
@@ -784,6 +1180,10 @@ function formComponente(c = null, preset = {}) {
       box: parseInt($('#f-caja', raiz).value, 10) || null,
       notes: $('#f-notas', raiz).value.trim(),
     };
+    // El mínimo solo se envía si tiene algo (o si antes tenía), para no tocar lo que no cambió.
+    const minTxt = $('#f-min', raiz).value.trim();
+    const min = minTxt === '' ? null : Math.max(0, parseInt(minTxt, 10) || 0);
+    if (min !== null || c?.min_quantity != null) datos.min_quantity = min;
     const key = normalizeKey(datos.name);
     if (!key) { err.textContent = 'Escribe el nombre del componente.'; return; }
     if (!datos.box) { err.textContent = 'Indica el número de la caja donde lo vas a guardar.'; return; }
@@ -870,6 +1270,8 @@ async function guardarEdicion(c, datos, key) {
   if (datos.quantity !== c.quantity) cambios.push(`cambió la cantidad de ${c.quantity} a ${datos.quantity}`);
   if (datos.category !== c.category) cambios.push(`categoría: ${datos.category}`);
   if (datos.notes !== c.notes) cambios.push('actualizó la descripción');
+  if ('min_quantity' in datos && datos.min_quantity !== (c.min_quantity ?? null))
+    cambios.push(datos.min_quantity == null ? 'quitó el mínimo' : `mínimo: ${datos.min_quantity}`);
   if (!cambios.length) return;
   const aliases = datos.name !== c.name && normalizeKey(c.name) === key
     ? [...new Set([...(c.aliases || []), c.name])] : c.aliases;
@@ -1089,6 +1491,9 @@ function hojaAjustes() {
         : 'En Android: abre el menú <b>⋮</b> de Chrome → <b>Instalar app</b> (o "Agregar a la pantalla principal").'}
     </div>
 
+    <h3>Enlace para personas de afuera</h3>
+    ${seccionEnlace()}
+
     <h3>Datos</h3>
     <div class="botones" style="margin-top:0">
       <button class="btn" data-action="exportar">${ico('descargar')} Descargar inventario (Excel/CSV)</button>
@@ -1099,6 +1504,30 @@ function hojaAjustes() {
       <button class="btn peligro" data-action="salir">Cerrar sesión</button>
       <button class="btn prim" data-action="cerrar">Listo</button>
     </div>`);
+}
+
+// ------------------------------------------------------------ enlace público
+const enlaceActivo = () => S.public_links.find(l => l.active);
+const urlPublica = token => `${new URL('publico.html', location.href).href.split('#')[0]}#${token}`;
+
+function seccionEnlace() {
+  const l = enlaceActivo();
+  if (!l) return `<div class="tarjeta peq">
+      <p style="margin-top:0">Crea un enlace para compañeros o profesores: con él ven lo que hay disponible y piden prestado. <b>No pueden cambiar nada</b>, no ven las cajas ni quién tiene qué. Las solicitudes llegan a «Préstamos».</p>
+      <button class="btn acento ancho" data-action="crear-enlace">${ico('enlace')} Crear enlace</button></div>`;
+  return `<div class="tarjeta peq">
+      <p style="margin-top:0">${ico('check')} Enlace activo (lo creó ${esc(l.created_by || '—')} ${hace(l.created_at)}). Quien lo tenga ve lo disponible y puede pedir prestado.</p>
+      <input class="campo" readonly value="${esc(urlPublica(l.token))}" onclick="this.select()">
+      <div class="botones">
+        <button class="btn prim" data-action="compartir-enlace">${ico('compartir')} Compartir</button>
+        <button class="btn" data-action="copiar-enlace">${ico('copiar')} Copiar</button>
+        <button class="btn peligro" data-action="desactivar-enlace">Desactivar</button>
+      </div></div>`;
+}
+
+function nuevoToken() {
+  const b = crypto.getRandomValues(new Uint8Array(15));
+  return btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
 // ------------------------------------------------------------ notificaciones push
@@ -1167,6 +1596,63 @@ const acciones = {
   'ver-foto': el => verFoto((el.dataset.n ? cajaPorNum(+el.dataset.n) : compById(el.dataset.id))?.photo_url),
   'cambiar-foto': el => $(el.dataset.fuente === 'galeria' ? '#foto-galeria' : '#foto-camara')?.click(),
   'compartir-compras': el => compartirCompras(S.projects.find(p => p.id === el.dataset.id)),
+  'proyecto-a-lista': el => proyectoALista(S.projects.find(p => p.id === el.dataset.id)),
+  'agregar-compra': el => formCompra(null, { nombre: el.dataset.nombre }),
+  'editar-compra': el => formCompra(S.shopping.find(x => x.id === el.dataset.id)),
+  'sugerencia-compra': async el => {
+    const c = compById(el.dataset.id);
+    await intentar(() => agregarCompra({ name: c.name, quantity: faltaParaMinimo(c), notes: '', component_id: c.id }));
+  },
+  comprado: el => marcarComprado(S.shopping.find(x => x.id === el.dataset.id)),
+  'quitar-compra': async el => {
+    const x = S.shopping.find(y => y.id === el.dataset.id);
+    const r = await preguntar('¿Quitar de la lista?', `${x.quantity} × <b>${esc(x.name)}</b> sale de la lista de compras (no se compró).`, [{ valor: true, texto: 'Sí, quitar', clase: 'peligro' }]);
+    if (r) await intentar(() => store.remove('shopping', x.id));
+  },
+  'compartir-lista': () => compartirTexto(['Lista de compras:', ...porComprar().map(x => `- ${x.quantity} × ${x.name}${x.notes ? ` (${x.notes})` : ''}`)].join('\n')),
+  'calc-nb': el => calcCambiarBandas(+el.dataset.nb),
+  'calc-color': el => { S.calc.sel[+el.dataset.b] = +el.dataset.c; pintarCalc(); },
+  'calc-desde': el => {
+    const nb = +el.dataset.nb, b = R.bandasDeValor(+el.dataset.ohm, nb);
+    if (b) S.calc = { nb, sel: b.sel };
+    location.hash = 'calculadora';
+  },
+  'generar-ficha': el => generarFicha(el.dataset.id),
+  'aprobar-solicitud': el => formAprobar(S.loan_requests.find(r => r.id === el.dataset.id)),
+  'rechazar-solicitud': async el => {
+    const r = S.loan_requests.find(x => x.id === el.dataset.id);
+    const ok = await preguntar('¿No se le puede prestar?', `${esc(r.requester_name)} pidió ${r.quantity} × <b>${esc(r.component_name)}</b>. Queda marcada como «no se prestó». Avísale por su contacto: ${esc(r.requester_contact)}.`,
+      [{ valor: true, texto: 'Sí, no se puede', clase: 'peligro' }]);
+    if (!ok) return;
+    await intentar(async () => {
+      await store.update('loan_requests', r.id, { status: 'rechazada', handled_by: S.me.name, handled_at: ahora() });
+      await registrar('solicitud', { id: r.component_id, name: r.component_name }, `respondió que no se le puede prestar ${r.component_name} a ${r.requester_name}`);
+    });
+  },
+  'crear-enlace': async () => {
+    await intentar(async () => {
+      await store.insert('public_links', { token: nuevoToken(), active: true, created_by: S.me.name });
+      S.public_links = await store.list('public_links');
+      await registrar('enlace', null, 'creó un enlace para que personas de afuera vean lo disponible y pidan prestado');
+    });
+    hojaAjustes();
+  },
+  'compartir-enlace': () => compartirTexto(`Mira lo que tenemos en el inventario de componentes y pide prestado aquí: ${urlPublica(enlaceActivo().token)}`),
+  'copiar-enlace': async () => {
+    try { await navigator.clipboard.writeText(urlPublica(enlaceActivo().token)); toast('Enlace copiado'); }
+    catch { toast('No se pudo copiar: mantén presionado el enlace y cópialo.', 'error'); }
+  },
+  'desactivar-enlace': async () => {
+    const r = await preguntar('¿Desactivar el enlace?', 'Quien lo tenga ya no podrá ver el inventario ni pedir prestado. Después puedes crear uno nuevo (será otro enlace distinto).',
+      [{ valor: true, texto: 'Sí, desactivar', clase: 'peligro' }]);
+    if (!r) return;
+    await intentar(async () => {
+      await store.update('public_links', enlaceActivo().token, { active: false });
+      S.public_links = await store.list('public_links');
+      await registrar('enlace', null, 'desactivó el enlace para personas de afuera');
+    });
+    hojaAjustes();
+  },
   'borrar-proyecto': async el => {
     const r = await preguntar('¿Eliminar este proyecto?', 'Se borra la revisión de la IA. Los componentes no se tocan.', [{ valor: true, texto: 'Sí, eliminar', clase: 'peligro' }]);
     if (!r) return;

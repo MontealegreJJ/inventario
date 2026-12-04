@@ -66,7 +66,15 @@ En la app cada uno toca su nombre y escribe su correo **la primera vez**; el cel
 2. **Edge Functions → Deploy a new function → Via Editor**. Nombre: `proyecto` (exacto). Pega el contenido de `supabase/functions/proyecto/index.ts` → **Deploy function**.
 3. **Edge Functions → Secrets**: agrega `GEMINI_API_KEY` con la clave. **No la escribas en ningún archivo de la app.**
 
+4. Igual, crea la función `ficha` con `supabase/functions/ficha/index.ts` (la ficha técnica de cada componente). Usa la misma clave.
+
 En el plan gratis, Google puede usar lo que se le envía para mejorar sus productos. La app solo le manda la idea del proyecto y los componentes con sus notas y observaciones: no escriban ahí datos personales. Los límites del plan se ven en <https://aistudio.google.com/rate-limit>.
+
+## 5c. Enlace para personas de afuera (función `publico`, opcional)
+
+1. **Edge Functions → Deploy a new function → Via Editor**. Nombre: `publico` (exacto). Pega `supabase/functions/publico/index.ts` → **Deploy function**.
+2. En la función `publico` → **Details** → apaga **Verify JWT** y guarda. (Las personas de afuera no tienen cuenta: a esta función la protege el enlace, que se puede desactivar.)
+3. Las funciones `ficha`, `proyecto` y `notify` revisan la sesión por dentro; si al usarlas sale «Invalid JWT», apaga también ahí **Verify JWT**.
 
 ## 6. Publicar la app en internet (GitHub Pages)
 
@@ -98,7 +106,11 @@ Luego, en la app: tocar su nombre → contraseña → círculo con las iniciales
 - **Ficha del componente:** foto, caja, cantidades, quién lo tiene, observaciones (ej. «uno está quemado»), *Saqué/gasté*, *Agregué más*, *Prestar*, *Editar*, *Eliminar*.
 - **📦 Cajas:** lo que hay en cada caja numerada, con su foto. Una caja nueva se crea sola al guardar un componente con un número que no existía.
 - **🤝 Préstamos:** a alguien del grupo o a alguien externo (nombre y celular), con fecha de devolución opcional. Muestra quién lo tiene, desde cuándo y a qué caja vuelve. Los préstamos vencidos salen en rojo.
-- **✨ Proyectos:** escriban la idea de un proyecto y la IA dice qué partes ya tienen (y en qué caja) y qué falta comprar. La lista de compras se puede compartir.
+- **✨ Proyectos:** escriban la idea de un proyecto y la IA dice qué partes ya tienen (y en qué caja) y qué falta comprar. Lo que falta se pasa con un toque a la lista de compras.
+- **🛒 Lista de compras** (en el inicio): lo que hay que comprar, quién lo anotó y «Ya lo compré» (si es algo del inventario, suma las unidades). Abajo salen solos los componentes que se acabaron o bajaron del mínimo («Avisar cuando queden menos de», al editar un componente).
+- **Calculadora de resistencias** (en el inicio): colores a valor y valor a colores, con 3, 4, 5 o 6 bandas, y dice si tienen esa resistencia. En cada resistencia sale su código de colores.
+- **Ficha técnica:** en los componentes electrónicos, «Ver ficha técnica» arma con IA un resumen del datasheet (pines, voltajes, usos y cuidados) y queda guardado para todos. También hay un botón para buscar el datasheet oficial.
+- **🔗 Enlace para personas de afuera:** en el menú de las iniciales se crea un enlace para compañeros o profesores. Con él ven lo disponible (sin cajas ni quién tiene qué) y piden prestado dejando su nombre y celular. Las solicitudes llegan a **Préstamos → Solicitudes**: «Prestar» lo registra como préstamo externo. El enlace se puede desactivar cuando quieran.
 - **🔔 Novedades:** historial de todo lo que pasó. Cada cambio le llega como aviso a los otros dos.
 - **Descargar inventario:** en el menú de las iniciales, un archivo que abre en Excel.
 

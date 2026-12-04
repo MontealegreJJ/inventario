@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Pedir prestado · Inventario de componentes</title>
+  <meta name="theme-color" content="#0e0f13">
+  <meta name="color-scheme" content="dark">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="referrer" content="no-referrer">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body class="publico">
+  <header class="barra">
+    <div class="barra-titulo">
+      <img src="icons/icon-192.png" alt="" class="logo">
+      <div>
+        <h1 id="titulo">Inventario</h1>
+        <span class="modo">Pedir prestado</span>
+      </div>
+    </div>
+  </header>
+
+  <main id="vista" tabindex="-1"><p class="centro suave">Cargando…</p></main>
+
+  <div id="barra-pedido" class="barra-pedido oculto">
+    <button class="btn prim ancho" id="ir-pedido"></button>
+  </div>
+  <div id="toasts" aria-live="polite"></div>
+
+  <script type="module" src="js/publico.js"></script>
+</body>
+</html>

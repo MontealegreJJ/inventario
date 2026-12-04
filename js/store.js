@@ -4,7 +4,7 @@
 import { CONFIG } from './config.js';
 import { normalizeKey } from './normalize.js';
 
-const PK = { boxes: 'number', push_subscriptions: 'endpoint' };
+const PK = { boxes: 'number', push_subscriptions: 'endpoint', public_links: 'token', datasheets: 'component_id' };
 const pk = t => PK[t] || 'id';
 
 // ---------------------------------------------------------------- Nube
@@ -98,6 +98,21 @@ class NubeStore {
   // Pide al servidor que mande la notificación push a los otros dos.
   notify(activityId) {
     this.sb.functions.invoke('notify', { body: { activity_id: activityId } }).catch(() => {});
+  }
+  // Ficha técnica guardada (o null si todavía no la tiene).
+  async ficha(componentId) {
+    const { data, error } = await this.sb.from('datasheets').select('*').eq('component_id', componentId).maybeSingle();
+    if (error) throw traducir(error);
+    return data;
+  }
+  // La IA arma la ficha técnica y queda guardada para todos.
+  async generarFicha(componentId) {
+    const { data, error } = await this.sb.functions.invoke('ficha', { body: { component_id: componentId } });
+    if (error) {
+      const cuerpo = await error.context?.json?.().catch(() => null);
+      throw new Error(cuerpo?.error || 'No se pudo armar la ficha. Revisa tu internet e intenta de nuevo.');
+    }
+    return data.ficha;
   }
   // La IA compara la idea con el inventario. Devuelve el proyecto ya guardado.
   async analizarProyecto(descripcion, projectId) {
@@ -211,6 +226,25 @@ class DemoStore {
   }
   async removePhoto() {}
   notify() {}
+  async ficha(componentId) {
+    return (this._load().datasheets || []).find(d => d.component_id === componentId) || null;
+  }
+  // Ficha de ejemplo: en modo demo no se llama a ninguna IA.
+  async generarFicha(componentId) {
+    await new Promise(r => setTimeout(r, 700));
+    const c = (this._load().components || []).find(x => x.id === componentId);
+    const fila = {
+      component_id: componentId, model: 'ejemplo', updated_at: new Date().toISOString(),
+      data: {
+        referencia: c?.name || '', resumen: 'Ficha de ejemplo del modo demo: aquí va para qué sirve el componente.', confianza: 'media',
+        especificaciones: [{ nombre: 'Voltaje de alimentación', valor: '3 V a 32 V' }, { nombre: 'Encapsulado', valor: 'DIP-8' }],
+        pines: [{ pin: '1', nombre: 'OUT1', funcion: 'Salida del amplificador 1' }, { pin: '4', nombre: 'GND', funcion: 'Tierra' }, { pin: '8', nombre: 'VCC', funcion: 'Alimentación' }],
+        uso_tipico: ['Amplificar señales de sensores'], cuidados: ['No pasar del voltaje máximo'], buscar: `${c?.name || ''} datasheet`,
+      },
+    };
+    await this.upsert('datasheets', fila);
+    return fila;
+  }
   // Respuesta de ejemplo: en modo demo no se llama a ninguna IA.
   async analizarProyecto(descripcion, projectId) {
     await new Promise(r => setTimeout(r, 900));
@@ -264,6 +298,16 @@ function semilla() {
         actor_email: DEMO_MIEMBROS[2].email, actor_name: N[2], detail: 'prestó 1 a Daniel (compañero de Control)', created_at: t(6) },
     ],
     push_subscriptions: [],
+    shopping: [
+      { id: crypto.randomUUID(), name: 'Pilas AA recargables', quantity: 4, notes: 'Para el carro seguidor', component_id: null, added_by: N[1], bought_by: null, bought_at: null, created_at: t(1) },
+    ],
+    loan_requests: [
+      { id: crypto.randomUUID(), component_id: components[3].id, component_name: components[3].name, quantity: 1,
+        requester_name: 'Laura (compañera de Instrumentación)', requester_contact: '300 111 2233', message: 'Para la práctica del viernes',
+        status: 'pendiente', handled_by: null, handled_at: null, loan_id: null, created_at: t(0.2) },
+    ],
+    public_links: [],
+    datasheets: [],
   };
 }
 
