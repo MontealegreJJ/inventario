@@ -19,9 +19,9 @@ jobs:
           URL: https://hphlllxayecwupggsskm.supabase.co
           KEY: sb_publishable_HPw29gLBj4_UOAaZrYJLXQ_JSHzM7fm
         run: |
-          codigo=$(curl -s -o respuesta.txt -w '%{http_code}' \
-            "$URL/rest/v1/boxes?select=number&limit=1" \
-            -H "apikey: $KEY")
+          codigo=$(curl -s -o respuesta.txt -w '%{http_code}' -X POST \
+            "$URL/rest/v1/rpc/ping" \
+            -H "apikey: $KEY" -H "Content-Type: application/json" -d '{}')
           echo "Respuesta de Supabase: $codigo"
           cat respuesta.txt; echo
           if [ "$codigo" != "200" ]; then
