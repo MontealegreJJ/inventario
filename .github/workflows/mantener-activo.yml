@@ -1,0 +1,30 @@
+# Mantiene despierto el proyecto de Supabase.
+# Supabase pausa los proyectos gratis tras ~7 días sin uso; esta tarea
+# hace una consulta pequeña cada 3 días para que eso no pase.
+# También se puede correr a mano desde la pestaña Actions → "Mantener Supabase activo" → Run workflow.
+name: Mantener Supabase activo
+
+on:
+  schedule:
+    - cron: '17 14 */3 * *'   # cada 3 días, 9:17 a. m. hora Colombia
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Consultar la base de datos
+        env:
+          # Los mismos datos públicos que usa js/config.js
+          URL: https://hphlllxayecwupggsskm.supabase.co
+          KEY: sb_publishable_HPw29gLBj4_UOAaZrYJLXQ_JSHzM7fm
+        run: |
+          codigo=$(curl -s -o respuesta.txt -w '%{http_code}' \
+            "$URL/rest/v1/boxes?select=number&limit=1" \
+            -H "apikey: $KEY")
+          echo "Respuesta de Supabase: $codigo"
+          cat respuesta.txt; echo
+          if [ "$codigo" != "200" ]; then
+            echo "::error::Supabase no respondió bien ($codigo). Revisa si el proyecto está en pausa."
+            exit 1
+          fi
