@@ -132,6 +132,10 @@ async function registrar(kind, comp, detail) {
   store.notify(a.id);
 }
 
+// Igual que registrar, pero para después de mover cantidades: si falla, no muestra error,
+// porque la persona volvería a guardar y las unidades se contarían dos veces.
+const anotar = (...a) => registrar(...a).catch(e => console.warn('novedades', e));
+
 // Botones de foto de una ficha (componente o caja): se guarda apenas se elige.
 const botonesFoto = tiene => `<div class="botones foto-botones">
       <button class="btn chico" data-action="cambiar-foto" data-fuente="camara">${ico('camara')} ${tiene ? 'Tomar otra foto' : 'Tomar foto'}</button>
@@ -1006,10 +1010,8 @@ function marcarComprado(x, soloPrecio = false) {
       } else {
         await store.update('shopping', x.id, { ...datos, bought_by: S.me.name, bought_at: ahora() });
         if (sumar) {
-          const actual = compById(c.id) || c;
-          const q = actual.quantity + x.quantity;
-          await store.update('components', c.id, { quantity: q, updated_by: S.me.name, updated_at: ahora() });
-          await registrar('sumo', c, `compró ${x.quantity} × ${c.name}${cuanto} (ahora hay ${q}) — caja ${c.box ?? '—'}`);
+          const { quantity: q } = await store.ajustarCantidad(c.id, x.quantity, S.me.name);
+          await anotar('sumo', c, `compró ${x.quantity} × ${c.name}${cuanto} (ahora hay ${q}) — caja ${c.box ?? '—'}`);
         } else await registrar('compra', { id: x.component_id, name: x.name }, `compró ${x.quantity} × ${x.name}${cuanto}`);
       }
       cerrarHoja();
@@ -1375,10 +1377,8 @@ async function soltarApartado(r, kind) {
     await intentar(async () => {
       await store.update('reservations', r.id, { released_at: ahora(), release_kind: 'usado' });
       if (c) {
-        const actual = compById(c.id) || c;
-        const nq = Math.max(0, actual.quantity - r.quantity);
-        await store.update('components', c.id, { quantity: nq, updated_by: S.me.name, updated_at: ahora() });
-        await registrar('saco', c, `usó ${r.quantity} × ${c.name} que estaban apartados (quedan ${nq})${nq === 0 ? ' · ¡SE ACABÓ!' : ''}`);
+        const { quantity: nq } = await store.ajustarCantidad(c.id, -r.quantity, S.me.name, false);
+        await anotar('saco', c, `usó ${r.quantity} × ${c.name} que estaban apartados (quedan ${nq})${nq === 0 ? ' · ¡SE ACABÓ!' : ''}`);
       }
       toast('Listo, descontado del inventario');
     });
@@ -1445,7 +1445,7 @@ async function soltarProyecto(p) {
 // Se cuenta uno por uno lo que hay en la caja; al final se guardan solo las diferencias.
 function empezarRevision(n) {
   const ids = S.components.filter(c => c.box === n).sort((a, z) => a.name.localeCompare(z.name, 'es', { numeric: true })).map(c => c.id);
-  S.revision = { n, ids, i: 0, conteo: {} };
+  S.revision = { n, ids, i: 0, conteo: {}, esperado: {} };
 }
 
 function vistaRevisar(v, arg) {
@@ -1486,10 +1486,11 @@ function vistaRevisar(v, arg) {
     <p class="ayuda">Cuenta lo que hay físicamente en la caja. Nada se cambia hasta que toques «Guardar» al final.</p>`;
 }
 
+// Se compara con lo que se esperaba al contar: lo que alguien saque después no es un error del conteo.
 function revisionCambios() {
   const R_ = S.revision;
-  return R_.ids.map(id => compById(id)).filter(c => c && typeof R_.conteo[c.id] === 'number' && R_.conteo[c.id] !== enCaja(c))
-    .map(c => ({ c, antes: enCaja(c), ahora: R_.conteo[c.id] }));
+  return R_.ids.map(id => compById(id)).filter(c => c && typeof R_.conteo[c.id] === 'number' && R_.conteo[c.id] !== R_.esperado[c.id])
+    .map(c => ({ c, antes: R_.esperado[c.id], ahora: R_.conteo[c.id] }));
 }
 
 function resumenRevision() {
@@ -1508,12 +1509,14 @@ function resumenRevision() {
       <button class="btn" data-action="rev-ant">${ico('atras')} Volver al último</button>
       <a class="btn" href="#caja/${R_.n}">Salir sin guardar</a>
     </div>
-    <p class="ayuda">Al guardar, la cantidad de cada uno queda en lo que contaste (más lo que está prestado). Lo que saltaste no se toca.</p>`;
+    <p class="ayuda">Al guardar, se suma o se resta la diferencia que encontraste. Lo que saltaste no se toca.</p>`;
 }
 
 function contar(valor) {
   const R_ = S.revision;
-  R_.conteo[R_.ids[R_.i]] = valor;
+  const id = R_.ids[R_.i];
+  R_.conteo[id] = valor;
+  R_.esperado[id] = enCaja(compById(id));
   R_.i++;
   render();
   window.scrollTo(0, 0);
@@ -1524,9 +1527,9 @@ async function terminarRevision() {
   const cambios = revisionCambios();
   await intentar(async () => {
     for (const x of cambios) {
-      const actual = compById(x.c.id);
-      if (!actual) continue;
-      await store.update('components', actual.id, { quantity: x.ahora + prestadas(actual.id), updated_by: S.me.name, updated_at: ahora() });
+      if (!compById(x.c.id)) continue;
+      await store.ajustarCantidad(x.c.id, x.ahora - x.antes, S.me.name, false);
+      R_.esperado[x.c.id] = x.ahora;   // si algo falla más adelante, no se aplica dos veces
     }
     await store.update('boxes', R_.n, { reviewed_at: ahora(), reviewed_by: S.me.name });
     const det = cambios.slice(0, 6).map(x => `${x.c.name}: ${x.antes} → ${x.ahora}`).join('; ');
@@ -1907,16 +1910,17 @@ async function sumarA(dest, datos, foto) {
   const escrito = datos.name;
   const yaEsta = [dest.name, ...(dest.aliases || [])].some(n => n.toLowerCase() === escrito.toLowerCase());
   const patch = {
-    quantity: dest.quantity + datos.quantity, box,
+    box,
     aliases: yaEsta ? dest.aliases || [] : [...(dest.aliases || []), escrito],
     updated_by: S.me.name, updated_at: ahora(),
   };
   if (foto && !dest.photo_url) {
     try { patch.photo_url = await store.uploadPhoto(dest.id, await comprimir(foto, store.mode === 'demo' ? 700 : 1000)); } catch { /* sin foto */ }
   }
-  const c = await store.update('components', dest.id, patch);
-  if (datos.notes) await store.insert('observations', { id: uuid(), component_id: c.id, author: S.me.name, text: datos.notes });
-  await registrar('sumo', c, `agregó ${datos.quantity} × ${c.name} (ahora hay ${c.quantity}) — caja ${c.box}${box !== dest.box && dest.box ? `, movido desde la caja ${dest.box}` : ''}`);
+  await store.update('components', dest.id, patch);
+  if (datos.notes) await store.insert('observations', { id: uuid(), component_id: dest.id, author: S.me.name, text: datos.notes });
+  const c = await store.ajustarCantidad(dest.id, datos.quantity, S.me.name);
+  await anotar('sumo', c, `agregó ${datos.quantity} × ${c.name} (ahora hay ${c.quantity}) — caja ${c.box}${box !== dest.box && dest.box ? `, movido desde la caja ${dest.box}` : ''}`);
   toast(`Sumado a ${c.name}: ahora hay ${c.quantity}`);
 }
 
@@ -1929,7 +1933,7 @@ async function guardarEdicion(c, datos, key) {
   const cambios = [];
   if (datos.name !== c.name) cambios.push(`renombró "${c.name}" a "${datos.name}"`);
   if (datos.box !== c.box) cambios.push(`lo movió de la ${nombreCaja(c.box).toLowerCase()} a la caja ${datos.box}`);
-  if (datos.quantity !== c.quantity) cambios.push(`cambió la cantidad de ${c.quantity} a ${datos.quantity}`);
+  if (datos.quantity !== c.quantity) cambios.push(`cambió la cantidad de ${c.quantity} a ${datos.quantity} (${datos.quantity > c.quantity ? '+' : ''}${datos.quantity - c.quantity})`);
   if (datos.category !== c.category) cambios.push(`categoría: ${datos.category}`);
   if (datos.notes !== c.notes) cambios.push('actualizó la descripción');
   if ('min_quantity' in datos && datos.min_quantity !== (c.min_quantity ?? null))
@@ -1937,8 +1941,11 @@ async function guardarEdicion(c, datos, key) {
   if (!cambios.length) return;
   const aliases = datos.name !== c.name && normalizeKey(c.name) === key
     ? [...new Set([...(c.aliases || []), c.name])] : c.aliases;
-  const nuevo = await store.update('components', c.id, { ...datos, key, aliases, updated_by: S.me.name, updated_at: ahora() });
-  await registrar('edito', nuevo, `editó ${nuevo.name}: ${cambios.join(', ')}`);
+  // La cantidad va aparte y de última: solo la diferencia con lo que mostraba el formulario.
+  const { quantity, ...resto } = datos;
+  let nuevo = await store.update('components', c.id, { ...resto, key, aliases, updated_by: S.me.name, updated_at: ahora() });
+  if (quantity !== c.quantity) nuevo = await store.ajustarCantidad(c.id, quantity - c.quantity, S.me.name);
+  await anotar('edito', nuevo, `editó ${nuevo.name}: ${cambios.join(', ')}`);
   toast('Cambios guardados');
 }
 
@@ -1964,10 +1971,8 @@ function formAjustar(c, modo) {
     if (!(n > 0)) return;
     if (saco && n > disp) { $('#aj-error', raiz).textContent = `Solo hay ${disp} libres en la caja.`; return; }
     try {
-      const actual = compById(c.id) || c;
-      const q = saco ? actual.quantity - n : actual.quantity + n;
-      await store.update('components', c.id, { quantity: q, updated_by: S.me.name, updated_at: ahora() });
-      await registrar(saco ? 'saco' : 'sumo', c, saco
+      const { quantity: q } = await store.ajustarCantidad(c.id, saco ? -n : n, S.me.name);
+      await anotar(saco ? 'saco' : 'sumo', c, saco
         ? `sacó ${n} × ${c.name} de la caja ${c.box ?? '—'} (quedan ${q})${motivo ? ` — ${motivo}` : ''}${q === 0 ? ' · ¡SE ACABÓ!' : ''}`
         : `agregó ${n} × ${c.name} (ahora hay ${q}) — caja ${c.box ?? '—'}${motivo ? ` — ${motivo}` : ''}`);
       cerrarHoja();
@@ -2232,11 +2237,11 @@ function registrarSW() {
 }
 
 function exportarCSV() {
-  const filas = [['Componente', 'Otros nombres', 'Categoría', 'Caja', 'Descripción caja', 'Total', 'En caja', 'Prestados', 'Quién lo tiene', 'Descripción', 'Registrado por']];
+  const filas = [['Componente', 'Otros nombres', 'Categoría', 'Caja', 'Descripción caja', 'Total', 'En caja', 'Apartados', 'Prestados', 'Quién lo tiene', 'Descripción', 'Registrado por']];
   for (const c of [...S.components].sort((a, b) => (a.box || 0) - (b.box || 0) || a.name.localeCompare(b.name, 'es'))) {
     const pres = S.loans.filter(l => l.component_id === c.id && !l.returned_at);
-    filas.push([c.name, (c.aliases || []).join(' / '), c.category, c.box ?? '', cajaPorNum(c.box)?.description ?? '', c.quantity, disponibles(c),
-      prestadas(c.id), pres.map(l => `${l.borrower_name} (${l.quantity})`).join(' / '), c.notes, c.created_by ?? '']);
+    filas.push([c.name, (c.aliases || []).join(' / '), c.category, c.box ?? '', cajaPorNum(c.box)?.description ?? '', c.quantity, enCaja(c),
+      apartadas(c.id), prestadas(c.id), pres.map(l => `${l.borrower_name} (${l.quantity})`).join(' / '), c.notes, c.created_by ?? '']);
   }
   const csv = '﻿' + filas.map(f => f.map(x => `"${String(x ?? '').replace(/"/g, '""')}"`).join(';')).join('\r\n');
   const a = document.createElement('a');

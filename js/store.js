@@ -84,6 +84,12 @@ class NubeStore {
     const { error } = await this.sb.from(table).delete().eq(pk(table), id);
     if (error) throw traducir(error);
   }
+  // Suma o resta unidades. La cuenta la hace la base, no el celular, para que dos cambios a la vez no se pisen.
+  async ajustarCantidad(id, delta, quien, exigir = true) {
+    const { data, error } = await this.sb.rpc('ajustar_cantidad', { p_id: id, p_delta: delta, p_quien: quien, p_exigir: exigir });
+    if (error) throw traducir(error);
+    return data;
+  }
   async uploadPhoto(id, blob) {
     const path = `${id}/${Date.now()}.jpg`;
     const { error } = await this.sb.storage.from('fotos').upload(path, blob, { contentType: 'image/jpeg', upsert: false });
@@ -232,6 +238,12 @@ class DemoStore {
     if (table === 'boxes') (db.components || []).forEach(c => { if (c.box === id) c.box = null; });
     this._save(db);
     this._emit(table, { eventType: 'DELETE', old: { [pk(table)]: id } });
+  }
+  async ajustarCantidad(id, delta, quien, exigir = true) {
+    const c = (this._load().components || []).find(x => x.id === id);
+    if (!c) throw new Error('Ese componente ya no existe.');
+    if (exigir && c.quantity + delta < 0) throw new Error('No alcanza: alguien más sacó unidades hace un momento. Revisa cuántas quedan.');
+    return this.update('components', id, { quantity: Math.max(0, c.quantity + delta), updated_by: quien, updated_at: new Date().toISOString() });
   }
   async uploadPhoto(id, blob) {
     return new Promise(res => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.readAsDataURL(blob); });

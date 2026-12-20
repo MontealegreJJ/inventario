@@ -84,6 +84,8 @@ Cuando la app trae cosas nuevas que se guardan en la base (apartar componentes, 
 2. Si aparece el aviso *Potential issue detected*, es por la regla de seguridad de la tabla nueva: toca **Run query**.
 3. Vuelve a pegar y desplegar las funciones `publico` y `proyecto` (con **Deploy updates**) para que descuenten lo apartado.
 
+4. Para que no se pierdan cambios cuando dos personas mueven el mismo componente a la vez: **SQL Editor → New query** → pega `supabase/actualizacion-ajuste-cantidades.sql` → **Run**. Hay que correrlo **antes** de publicar la versión `inv-v10` de la app.
+
 ## 6. Publicar la app en internet (GitHub Pages)
 
 1. En <https://github.com> → **New repository** → nombre `inventario` → **Public** → **Create**.
